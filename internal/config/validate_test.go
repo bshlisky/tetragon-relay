@@ -250,6 +250,7 @@ func TestValidateAndBuild_EveryRule(t *testing.T) {
 		{"uppercase host uuid rejected", mutateYAML(`uuid: "9b2f1a30-1111-4b2a-8c3d-0123456789ab"`, `uuid: "9B2F1A30-1111-4b2a-8c3d-0123456789ab"`), ErrInvalidHostUUID},
 		{"missing allowed scopes", mutateYAML(`allowed_scopes: ["prod-db"]`, `allowed_scopes: []`), ErrMissingAllowedScopes},
 		{"empty allowed scope entry", mutateYAML(`allowed_scopes: ["prod-db"]`, `allowed_scopes: [""]`), ErrEmptyAllowedScope},
+		{"reserved telemetry scope", mutateYAML(`allowed_scopes: ["prod-db"]`, `allowed_scopes: ["prod-db", "telemetry"]`), ErrReservedAllowedScope},
 		{"missing controller endpoints", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: []`), ErrMissingControllerEndpoints},
 		{"invalid controller endpoint", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["not-a-host-port"]`), ErrInvalidControllerEndpoint},
 		{"missing controller spiffe id", mutateYAML(`spiffe_id: "spiffe://mgmt.example.internal/mgmt/controller"`, `spiffe_id: ""`), ErrMissingControllerSPIFFEID},

@@ -65,6 +65,9 @@ func validateHost(h rawHost, c *Config) error {
 		if s == "" {
 			return ErrEmptyAllowedScope
 		}
+		if s == limits.TelemetryScope {
+			return ErrReservedAllowedScope
+		}
 	}
 	c.HostUUID = h.UUID
 	c.AllowedScopes = append([]string(nil), h.AllowedScopes...)

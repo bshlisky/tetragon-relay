@@ -97,7 +97,12 @@ func Verify(in Input) Result {
 		return reject(CodeRejectedTarget, "host not in bundle targets")
 	}
 
-	// Step 7: p.scope in host.allowed_scopes.
+	// Step 7: p.scope in host.allowed_scopes. The telemetry scope is
+	// reserved for the signed telemetry policy (step-07b-decisions.md D3):
+	// a bundle naming it is rejected whatever the host allows.
+	if bp.Scope == limits.TelemetryScope {
+		return reject(CodeRejectedTarget, "scope \"telemetry\" is reserved")
+	}
 	scopeAllowed := false
 	for _, s := range in.AllowedScopes {
 		if s == bp.Scope {

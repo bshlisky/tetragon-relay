@@ -75,6 +75,21 @@ const (
 	// MaxBundleIDBytes bounds a bundle's bundle_id field. Step 1 review A7.
 	MaxBundleIDBytes = 128
 
+	// Signed telemetry policy (step 7b Part S, ADR 0039 section 11). Its
+	// policy_id follows MaxBundleIDBytes and BundleIDPattern.
+	//
+	// MaxTelemetryArgvPatterns bounds argv_patterns; each pattern is at
+	// most MaxTelemetryPatternBytes and all of them together at most
+	// MaxTelemetryPatternTotalBytes (deny-list binary_regex entries
+	// count toward the same total).
+	MaxTelemetryArgvPatterns      = 32
+	MaxTelemetryPatternBytes      = 256
+	MaxTelemetryPatternTotalBytes = 8192
+	// MaxTelemetryDenyRules bounds deny_list; MaxTelemetryDenyRegexes
+	// bounds one rule's binary_regex list.
+	MaxTelemetryDenyRules   = 16
+	MaxTelemetryDenyRegexes = 16
+
 	// MinPolicyVersion bounds a policy's version field from below.
 	// Step 1 review A7.
 	MinPolicyVersion = 1
@@ -486,3 +501,18 @@ var BundleIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // would otherwise require a case-normalizing comparison, see step 1 review
 // A7).
 var PolicySHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// TelemetryEventTypes is the vocabulary of event types a telemetry
+// allow-list may name (collector.event_types and a signed telemetry
+// policy's event_types; ADR 0039).
+var TelemetryEventTypes = []string{"process_exec", "process_exit", "process_kprobe", "process_tracepoint", "process_uprobe", "process_lsm"}
+
+// TelemetryProtectedEventTypes are the security event types no signed
+// telemetry policy may remove from the allow-list or name in a deny rule
+// (step-07b-decisions.md D3).
+var TelemetryProtectedEventTypes = []string{"process_kprobe", "process_lsm", "process_tracepoint", "process_uprobe"}
+
+// TelemetryScope is the epoch scope of the signed telemetry policy. It is
+// reserved: a policy bundle naming it is REJECTED_TARGET, and
+// host.allowed_scopes may not contain it (D3).
+const TelemetryScope = "telemetry"

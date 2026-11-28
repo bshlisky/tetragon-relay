@@ -48,6 +48,7 @@ var (
 	ErrInvalidHostUUID              = errors.New("config: host.uuid must be a canonical lowercase UUID")
 	ErrMissingAllowedScopes         = errors.New("config: host.allowed_scopes must be non-empty")
 	ErrEmptyAllowedScope            = errors.New("config: host.allowed_scopes must not contain an empty scope")
+	ErrReservedAllowedScope         = errors.New("config: host.allowed_scopes must not contain the reserved scope \"telemetry\"")
 	ErrMissingControllerEndpoints   = errors.New("config: controller.endpoints must be non-empty")
 	ErrInvalidControllerEndpoint    = errors.New("config: controller.endpoints entries must be non-empty host:port strings")
 	ErrMissingControllerSPIFFEID    = errors.New("config: controller.spiffe_id is required")
