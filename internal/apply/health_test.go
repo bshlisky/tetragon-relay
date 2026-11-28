@@ -282,6 +282,113 @@ func TestRunHealthWindow_AdminPathEventDuringExtension(t *testing.T) {
 	}
 }
 
+// unattributed is an event from the window's policy with no process
+// attribution, as v1.8.0 emitted under the P5 flood (G1).
+func unattributed(action tetragonpb.KprobeAction, proc *tetragonpb.Process) tetra.Event {
+	return tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: "p1-v1-00000000", FunctionName: "security_bprm_check", Process: proc, Action: action}}
+}
+
+// G1: an attribution-less Sigkill from the window's policy is an
+// admin-path hit (ROLLED_BACK), not merely unverifiable.
+func TestRunHealthWindow_UnattributedSigkill_RolledBack(t *testing.T) {
+	for name, proc := range map[string]*tetragonpb.Process{"no_process": nil, "empty_binary": {ExecId: "x"}} {
+		t.Run(name, func(t *testing.T) {
+			c := newInProcessClient(true)
+			c.events = []tetra.Event{unattributed(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, proc)}
+			out := run(t, c, newFakeSentinel(t, c.deliver), true, fastWindow())
+			if out.passed || out.reason != reasonUnattributedEnforcement || out.stats.Unattributed != 1 {
+				t.Fatalf("passed=%t reason=%s stats=%s, want reasonUnattributedEnforcement", out.passed, out.reason, out.stats.Summary())
+			}
+		})
+	}
+	// Signal and Override count too: they are Part D5's enforcement set.
+	for _, a := range []tetragonpb.KprobeAction{tetragonpb.KprobeAction_KPROBE_ACTION_SIGNAL, tetragonpb.KprobeAction_KPROBE_ACTION_OVERRIDE} {
+		c := newInProcessClient(true)
+		c.events = []tetra.Event{{Lsm: &tetragonpb.ProcessLsm{PolicyName: "p1-v1-00000000", Action: a}}}
+		if out := run(t, c, newFakeSentinel(t, c.deliver), true, fastWindow()); out.reason != reasonUnattributedEnforcement {
+			t.Fatalf("%s: reason=%s, want reasonUnattributedEnforcement", a, out.reason)
+		}
+	}
+}
+
+// G1: attribution-less Post events from the window's policy, arriving
+// until MaxWindow, leave the window unverifiable; the count is in the
+// summary, apart from the sentinel latencies.
+func TestRunHealthWindow_UnattributedPost_Unverifiable(t *testing.T) {
+	c := newInProcessClient(true)
+	s := newFakeSentinel(t, c.deliver)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		tk := time.NewTicker(20 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				c.deliver(unattributed(tetragonpb.KprobeAction_KPROBE_ACTION_POST, nil))
+			}
+		}
+	}()
+	out := run(t, c, s, true, fastWindow())
+	if out.passed || out.reason != reasonUnverifiable {
+		t.Fatalf("passed=%t reason=%s stats=%s, want unverifiable", out.passed, out.reason, out.stats.Summary())
+	}
+	if out.stats.Unattributed == 0 || out.stats.Restarts == 0 || out.stats.Late != 0 {
+		t.Fatalf("stats = %s; want unattributed events, restarts and no late sentinels", out.stats.Summary())
+	}
+	if !strings.Contains(out.stats.Summary(), fmt.Sprintf("unattributed=%d", out.stats.Unattributed)) {
+		t.Fatalf("summary lacks the count: %s", out.stats.Summary())
+	}
+}
+
+// One attribution-less Post event extends the window; it then passes a
+// full clean nominal window later.
+func TestRunHealthWindow_OneUnattributedPost_Extends(t *testing.T) {
+	c := newInProcessClient(true)
+	s := newFakeSentinel(t, c.deliver)
+	start := time.Now()
+	time.AfterFunc(50*time.Millisecond, func() { c.deliver(unattributed(tetragonpb.KprobeAction_KPROBE_ACTION_POST, nil)) })
+	out := run(t, c, s, true, fastWindow())
+	if !out.passed || out.stats.Unattributed != 1 || out.stats.Restarts != 1 {
+		t.Fatalf("passed=%t reason=%s stats=%s, want a pass after one restart", out.passed, out.reason, out.stats.Summary())
+	}
+	if el := time.Since(start); el < 150*time.Millisecond {
+		t.Fatalf("passed after %s; want the 50ms before the event + a 100ms clean window", el)
+	}
+}
+
+// The sentinel's own policy is not one being checked: its events never
+// count as unattributed (they prove freshness by nonce, or nothing).
+func TestUnattributable_Scope(t *testing.T) {
+	const sent = "relay-sentinel-0123abcd"
+	cases := []struct {
+		name string
+		ev   tetra.Event
+		want bool
+	}{
+		{"kprobe_no_process", tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: "p1"}}, true},
+		{"kprobe_empty_binary", tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: "p1", Process: &tetragonpb.Process{}}}, true},
+		{"kprobe_attributed", tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: "p1", Process: &tetragonpb.Process{Binary: "/usr/bin/x"}}}, false},
+		{"uprobe_no_process", tetra.Event{Uprobe: &tetragonpb.ProcessUprobe{PolicyName: "p1"}}, true},
+		{"lsm_no_process", tetra.Event{Lsm: &tetragonpb.ProcessLsm{}}, true},
+		{"sentinel_policy", tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: sent}}, false},
+		{"empty_event", tetra.Event{}, false},
+	}
+	for _, tc := range cases {
+		if got := unattributable(tc.ev, sent); got != tc.want {
+			t.Errorf("%s: unattributable = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	if isEnforcementEvent(tetra.Event{}) {
+		t.Error("an empty event is not enforcement")
+	}
+	if !isEnforcementEvent(tetra.Event{Uprobe: &tetragonpb.ProcessUprobe{Action: tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL}}) {
+		t.Error("uprobe sigkill is enforcement")
+	}
+}
+
 func TestRunHealthWindow_Surge(t *testing.T) {
 	c := newInProcessClient(true)
 	for i := 0; i < 10; i++ {

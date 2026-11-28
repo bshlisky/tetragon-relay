@@ -126,6 +126,12 @@ const (
 	reasonControlPlaneDown  healthFailureReason = "control_plane_unreachable_entire_window"
 	reasonAdminPathEnforced healthFailureReason = "admin_path_enforcement_event"
 	reasonEnforcementSurge  healthFailureReason = "enforcement_event_surge"
+	// reasonUnattributedEnforcement means an enforcement event (Sigkill,
+	// Signal, Override) from one of the window's policies arrived with no
+	// process attribution (step-07b-decisions-4.md G1): we can't prove the
+	// process acted on wasn't admin tooling, so it counts as an admin-path
+	// hit. ROLLED_BACK, not unverifiable.
+	reasonUnattributedEnforcement healthFailureReason = "unattributed_enforcement_event"
 	// reasonEventStreamClosed means GetEvents' stream ended (closed, or
 	// an error) before the window reached a verdict. The window never
 	// sets a deadline on its own stream (it cancels it after deciding),
@@ -159,9 +165,13 @@ type windowStats struct {
 	MaxLatency time.Duration
 	Latencies  []time.Duration // arrival order, bounded
 	Received   int             // events on the window stream, sentinels included
-	CPUOK      bool
-	CPUUsec    uint64
-	Throttled  uint64
+	// Unattributed counts events from the window's policies with no
+	// process or an empty process.binary (G1); kept apart from the
+	// sentinel latencies.
+	Unattributed int
+	CPUOK        bool
+	CPUUsec      uint64
+	Throttled    uint64
 }
 
 // Summary is one bounded line for the audit log, ApplyResult.detail and
@@ -193,7 +203,7 @@ func (s windowStats) Summary() string {
 	if secs <= 0 {
 		secs = 1
 	}
-	fmt.Fprintf(&b, " received=%d rate=%.0f/s", s.Received, float64(s.Received)/secs)
+	fmt.Fprintf(&b, " received=%d rate=%.0f/s unattributed=%d", s.Received, float64(s.Received)/secs, s.Unattributed)
 	if s.CPUOK {
 		fmt.Fprintf(&b, " relayd_cpu=%.1f%% nr_throttled=+%d", 100*float64(s.CPUUsec)/1e6/secs, s.Throttled)
 	}
@@ -231,6 +241,10 @@ type sentinelShot struct {
 //     the window is unverifiable.
 //   - Admin-path enforcement events, a surge, GetHealth not serving, or
 //     the stream ending fail the window at any point, extension included.
+//   - An event from one of the window's policies with no process
+//     attribution (G1) restarts the clean span, as a late sentinel does;
+//     if it carries an enforcement action it fails the window as an
+//     admin-path hit.
 //
 // With no sentinel the window can never pass: it ends unverifiable.
 func runHealthWindow(
@@ -416,6 +430,13 @@ func runHealthWindow(
 			if reason, failed := evaluateEvent(ev); failed {
 				return finish(false, reason)
 			}
+			if unattributable(ev, sentinel.PolicyName()) {
+				st.Unattributed++
+				if isEnforcementEvent(ev) {
+					return finish(false, reasonUnattributedEnforcement)
+				}
+				restart()
+			}
 			eventTimes.add(now)
 			if eventTimes.count(now) > cfg.surgeThreshold() {
 				return finish(false, reasonEnforcementSurge)
@@ -504,6 +525,48 @@ func evaluateEvent(ev tetra.Event) (healthFailureReason, bool) {
 		}
 	}
 	return "", false
+}
+
+// unattributable reports whether ev is from one of the window's policies
+// (anything on the window stream except the sentinel's own policy: the
+// stream subscribes to nothing else, so an event naming another policy, or
+// none, is treated as the window's) and lacks process attribution: no
+// process, or an empty process.binary (step-07b-decisions-4.md G1). Such
+// an event can't answer "did this hit an admin process?" either way, so it
+// must never be read as "no". Under an exec flood, v1.8.0 emitted kprobe
+// events with an empty binary after about 30 s, which fits its event cache
+// giving up on a process-cache lookup (ADR 0042, "Unattributable events").
+func unattributable(ev tetra.Event, sentinelPolicy string) bool {
+	var policy string
+	var proc *tetragonpb.Process
+	switch {
+	case ev.Kprobe != nil:
+		policy, proc = ev.Kprobe.GetPolicyName(), ev.Kprobe.GetProcess()
+	case ev.Uprobe != nil:
+		policy, proc = ev.Uprobe.GetPolicyName(), ev.Uprobe.GetProcess()
+	case ev.Lsm != nil:
+		policy, proc = ev.Lsm.GetPolicyName(), ev.Lsm.GetProcess()
+	default:
+		return false
+	}
+	if policy == sentinelPolicy {
+		return false
+	}
+	return proc == nil || proc.GetBinary() == ""
+}
+
+// isEnforcementEvent reports whether ev carries one of Part D5's
+// enforcement actions (Sigkill, Signal, Override).
+func isEnforcementEvent(ev tetra.Event) bool {
+	switch {
+	case ev.Kprobe != nil:
+		return isEnforcementKprobeAction(ev.Kprobe.GetAction())
+	case ev.Uprobe != nil:
+		return isEnforcementKprobeAction(ev.Uprobe.GetAction())
+	case ev.Lsm != nil:
+		return isEnforcementKprobeAction(ev.Lsm.GetAction())
+	}
+	return false
 }
 
 // isEnforcementKprobeAction reports whether action is one of

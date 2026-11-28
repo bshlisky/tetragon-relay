@@ -309,3 +309,34 @@ func TestNewSelfSentinel(t *testing.T) {
 		t.Fatalf("binary %q, want %q", s.binary, exe)
 	}
 }
+
+// G1 at the engine: an attribution-less Sigkill from the bundle's policy
+// during the window is ROLLED_BACK (not unverifiable, never APPLIED), and
+// the detail carries the unattributed count.
+func TestApply_UnattributedSigkill_RolledBack(t *testing.T) {
+	f := newFakeServer()
+	parser := newFakePolicyParser()
+	parser.docs["p1"] = fakeDoc{name: "p1", json: policyJSON("p1", "Sigkill")}
+	e, _, _ := newTestEngine(t, f, parser)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		tk := time.NewTicker(5 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				f.pushLive(tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: "p1-v1-x", Action: tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL}})
+			}
+		}
+	}()
+	res, err := e.Apply(context.Background(), acceptedBundle("enforce", verify.Policy{Name: "p1", Version: 1, YAML: "unused"}))
+	if !errors.Is(err, ErrRolledBack) || res == nil || res.Status != StatusRolledBack {
+		t.Fatalf("res=%+v err=%v, want ROLLED_BACK", res, err)
+	}
+	if !strings.Contains(res.Detail, string(reasonUnattributedEnforcement)) || !strings.Contains(res.Detail, "unattributed=1") {
+		t.Fatalf("detail %q", res.Detail)
+	}
+}
