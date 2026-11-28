@@ -263,6 +263,106 @@ flood. Tetragon's drop counters stayed flat, while its RSS grew from 1.76 GB to
 effect on relayd is the same as a drop: an enforce bundle's health window passes
 without the event that should fail it (S3.9 Q1).
 
+### 11. The signed telemetry policy (step 7b Part S; step-07a-review.md R7A-5, step-07b-decisions.md D3, step-07b-decisions-2.md E1.4, step-07b-decisions-3.md F4)
+
+The fleet's telemetry rules come from signed metadata, not from relay.yaml (architecture
+10.5). relay.yaml keeps only local additions (argv patterns), and the built-in default
+applies until a policy arrives.
+
+**Document.** `relay.telemetrypolicy.v1` under DSSE payloadType
+`application/vnd.relay.telemetrypolicy.v1+json` (server contract 10.7). PAE covers the
+payload type, so a bundle signature can never verify as a telemetry policy, or the
+reverse. It is signed by the **targets** role (same keys, same threshold). Fields:
+`policy_id`, `epoch`, `scope` (exactly `"telemetry"`), `targets.host_uuids`,
+`not_before`/`expires` (≤ 90 days), `event_types`, `argv_patterns`, `deny_list`,
+`provenance`. There is no `keep_env`: production Tetragon collects no environment (F4),
+so the field could only ever be an unused relaxation.
+
+**Verification** (`verify.AcceptTelemetryPolicy`) runs architecture 7.4's steps in
+order: 1 size, 2 payload type, 3 targets signature, 4 log proof, 5 strict decode, 6
+target host, 7 scope = `telemetry`, 8 epoch (own scope, `MaxEpochJump`), 9 validity.
+Step 10 (Tetragon version) does not apply. Step 11 is replaced by the strict schema:
+no field can carry YAML policy content, and an unknown field (`policies`, `keep_env`)
+is `REJECTED_SCHEMA`. Step 12 is the telemetry guardrail set
+(`verify.CheckTelemetryGuardrails`), each failure `REJECTED_GUARDRAIL`:
+
+- `process_kprobe`, `process_lsm`, `process_tracepoint` and `process_uprobe` stay in
+  `event_types` (D3);
+- argv patterns and deny-list regexes compile as RE2 (Go's `regexp`, the same package
+  Tetragon compiles `binary_regex` with): non-empty, ≤ 256 bytes each, ≤ 32 patterns,
+  ≤ 16 rules of ≤ 16 regexes, ≤ 8 KiB together;
+- a deny rule names at least one event type, and never a protected one (E1.4);
+- the built-in redaction set can't be removed because nothing in the schema names it.
+
+`FuzzTelemetryPolicy` fuzzes the parser behind a valid signature and asserts that every
+accepted policy keeps the protected types and re-parses.
+
+**The telemetry scope is reserved.** A bundle naming it is `REJECTED_TARGET`; relay.yaml
+may not list it in `host.allowed_scopes`; the store moves its epoch only together with
+its policy (`RecordEpoch` and `CommitApplied` refuse it). Hello, Heartbeat and
+StateReport report it, so the controller knows what to send next.
+
+**Delivery** is an apply-worker job (ADR 0036): one pending slot (a newer policy
+supersedes a waiting one), run after the bundle apply in progress. The worker verifies,
+then:
+
+1. *prepares* the pipeline's value (`telemetry.NewPolicy`: compiles the redactor, builds
+   the allow- and deny-lists); a failure changes nothing;
+2. *persists* the raw envelope and the epoch in one store generation
+   (`store.CommitTelemetryPolicy`; the index gains an optional, HMAC-covered
+   `telemetry_policy` entry, omitted when unset so older indexes keep their canonical
+   bytes);
+3. *commits* it to the pipeline (`Pipeline.SetPolicy`).
+
+It replies with one `TelemetryPolicyResult` (new agent message, status from
+`ApplyResult.Status`). Tampered mode answers `REJECTED_TAMPERED` without parsing and
+runs the built-in default with `telemetry_policy_epoch: 0`.
+
+**The depguard boundary holds.** telemetry imports nothing from verify, agent or store.
+cmd/relayd adapts an accepted `verify.TelemetryPolicy` into a `telemetry.PolicySpec`
+(the agent's `TelemetryPolicySink`); the pipeline only ever sees that immutable value.
+
+**Between batches.** `SetPolicy` stores the new policy and ends the current GetEvents
+stream, which ingest reopens at once (no backoff) with the new allow-list and
+`deny_list`. The builder checks for a new policy before handling any event; on a change
+it spools everything built under the old policy (with the old epoch), then sets the
+spool's `telemetry_policy_epoch` and switches redaction. So each batch is built under
+exactly one policy and names it. Events the old stream had already queued are handled
+under the new policy: its redaction applies, and a non-security event of a type it no
+longer allows is dropped and counted (`policy_filtered_events`). A security event that
+Tetragon delivered is never dropped by policy.
+
+**F2.** The exec/exit loss estimate needs both exec and exit; a policy that removes or
+denies either turns it off. Without that, every exit would count as a Tetragon drop.
+
+**Deny-list semantics, measured.** `TestIntegration_DenyList` (real v1.8.0) streams exec
+and exit with a deny rule `{event_set: [PROCESS_EXEC], binary_regex: [<marker>]}`: the
+marker's execs are dropped, its exits and another binary's events still arrive. Within
+one Filter every set field must match, so a rule can't reach a type it doesn't name.
+
+**Startup.** relayd re-parses the persisted envelope (`verify.ParseTelemetryPolicyUnverified`:
+schema and guardrails, no signature, epoch or expiry). The store's HMAC already covers
+the bytes; the signature is not re-checked against the root of the day, so a later root
+rotation doesn't silently drop the policy. The epoch must equal the store's. If it
+doesn't rebuild (a newer relayd with a stricter guardrail), telemetry stays **off**, with
+`Alert{GUARDRAIL_REJECT}`: falling back to the built-in default would drop the policy's
+added redaction.
+
+**Expiry** (D3). An expired policy keeps applying (it can only add collection and
+redaction to the built-ins), and the reconcile cycle raises `TELEMETRY_POLICY_EXPIRED`
+(rate-limited). A new policy must be newer by epoch and unexpired when it arrives.
+
+**Verifier.** `chainverify` reports, per chain, how many batches each
+`telemetry_policy_epoch` built; e3collector prints it.
+
+**Evidence.** Unit tests in internal/verify (every rejection, the reserved scope, fuzz),
+internal/store (one-generation commit, reopen, tamper, reserved scope),
+internal/telemetry (`TestPipeline_SetPolicy_BetweenBatches`: epoch-0 batches keep the
+old events, epoch-3 batches carry no exec and the new pattern redacted, the stream
+reopened with the new lists), internal/agent (APPLIED, replay `REJECTED_EPOCH`,
+guardrail, prepare/persist/commit order, SUPERSEDED, tampered) and E3 T-S7 (step 7b
+report, section S5.14).
+
 ## Consequences
 
 - The backend team implements `relay.telemetry.v1.Collector` and the verifier described

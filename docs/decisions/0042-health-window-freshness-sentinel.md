@@ -2,9 +2,11 @@
 
 ## Status
 
-Proposed (docs/reviews/step-07b-decisions-3.md F0). Amends architecture 7.7 steps 6–8
-(the health window) and step 3 Part D5. Retires `limits.HealthWindowDeadlineTolerance`
-(step-03b-review.md R3B-2). Accepted once P5 shows the enforce case never `APPLIED`.
+Accepted (docs/reviews/step-07b-decisions-4.md: "ADR 0042 is Accepted once G1 is in and
+amended into it"; G1 is the section "Unattributable events" below). Proposed in
+step-07b-decisions-3.md F0. Amends architecture 7.7 steps 6–8 (the health window) and
+step 3 Part D5. Retires `limits.HealthWindowDeadlineTolerance` (step-03b-review.md
+R3B-2).
 
 ## Context
 
@@ -108,6 +110,62 @@ unverifiable window never commits.**
   - events received and the receive rate;
   - relayd's own cgroup `usage_usec` and `nr_throttled` deltas (F0.2), from
     `/proc/self/cgroup` and the read-only `/sys/fs/cgroup`.
+
+### Unattributable events (step-07b-decisions-4.md G1)
+
+The admin-path rule asks "did this policy hit an admin process?". An event from one of
+the window's policies that carries no process attribution can't answer that either way,
+so it is never read as "no":
+
+- **Which events.** Anything on the window stream except the sentinel's own policy (the
+  stream subscribes to nothing else, so an event naming another policy, or none, is
+  treated as the window's) whose `process` is missing or whose `process.binary` is
+  empty (`unattributable` in `internal/apply/health.go`). Parent and ancestors are not
+  required.
+- **Without an enforcement action** it makes the window unverifiable exactly as a late
+  sentinel does: the clean span restarts at the next firing. If such events keep coming
+  until `MaxWindow`, the result is `ROLLED_BACK_UNVERIFIABLE`.
+- **With an enforcement action** it is an admin-path hit: `ROLLED_BACK`, reason
+  `unattributed_enforcement_event`, whose `detail` carries the window summary. If we
+  can't prove the process acted on wasn't admin tooling, we assume it was. The actions
+  are Part D5's set, `Sigkill`, `Signal` and `Override` on any hook. That is broader than
+  the decision's "Sigkill, or Override on an exec hook": the existing admin-path rule
+  already treats all three alike, and the broader reading rejects more.
+- **Counted apart.** The window summary (audit record, `ApplyResult.detail`,
+  `Alert{HEALTH_UNVERIFIABLE}`) carries `unattributed=N`, separate from the sentinel
+  latencies.
+- **Tests:** `TestRunHealthWindow_UnattributedSigkill_RolledBack` (no process, and an
+  empty binary; plus Signal and Override), `_UnattributedPost_Unverifiable` (they keep
+  coming: unverifiable at `MaxWindow`), `_OneUnattributedPost_Extends` (one restart, then
+  a pass a clean nominal window later), `TestUnattributable_Scope` (the sentinel's own
+  policy is excluded) and `TestApply_UnattributedSigkill_RolledBack` (the engine reports
+  `ROLLED_BACK` with the count in its detail).
+
+**The cause, confirmed on the real binary.** v1.8.0's `--help` (e3 run 46182641396, step
+"G1: tetragon --help, the event-cache flags"):
+
+```
+      --event-cache-retries int                   Number of retries for event cache (default 15)
+      --event-cache-retry-delay int               Delay in seconds between event cache retries (default 2)
+      --process-cache-size int                    Size of the process cache (default 65536)
+```
+
+P5's enforce case under the same flood, once with the defaults and once with
+`--event-cache-retries 3` (a report-only dispatched run; no tuned value ships):
+
+| Run | Tetragon flags | Sentinel latency p50 | Security events in telemetry with `binary=""` | Enforce outcome |
+| --- | --- | --- | --- | --- |
+| 46182769132 (monitor case, defaults) | defaults (15 × 2 s) | 29,646 ms | 286 of 286 | monitor `ROLLED_BACK_UNVERIFIABLE` after 600 s |
+| 46182767059 (enforce case) | `--event-cache-retries 3` | 4,874 ms | 20 of 20 | `ROLLED_BACK`, reason `unattributed_enforcement_event`, `unattributed=1`, admin shell exit 137, after 38.9 s |
+
+The lag follows the retry count (≈ 15 × 2 s and ≈ 3 × 2 s, less the first attempt), and
+every security event that came out of the cache came out without a binary. So under a
+flood Tetragon holds an event whose process isn't in its process cache, retries the
+lookup, and after the last retry sends the event without process information. That is
+exactly the case G1 closes: in the second run, the admin-path kill itself arrived
+unattributed, and only G1 rolled it back as an admin-path hit rather than waiting out
+the window. Shortening the retries would trade the lag for more unattributed events,
+which is why no value is tuned here.
 
 ### Ordering caveat
 

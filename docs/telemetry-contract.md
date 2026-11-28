@@ -56,7 +56,7 @@ batches followed by v2 batches.
 | `first_ts`, `last_ts` | Unix nanoseconds; `first_ts ≤ last_ts`. |
 | `agent_version` | Printable ASCII. |
 | `epochs` | Scope → epoch, keys sorted. `{}` means the agent has no trustworthy epochs (tampered mode, server-contract 10.6). |
-| `telemetry_policy_epoch` | v2 only. The epoch of the signed telemetry policy the batch was built under; 0 is the agent's built-in default (until step 7b Part S, always 0). |
+| `telemetry_policy_epoch` | v2 only. The epoch of the signed telemetry policy the batch was built under (server contract 10.7); 0 is the agent's built-in default, and always 0 in tampered mode. Every batch is built under exactly one policy: the agent spools what it built under the old policy before it handles an event under a new one, so the value never decreases along a chain except across a chain reset. The policy decides which event types the agent asks for (`event_types`, `deny_list`) and adds redaction; events of a type the policy no longer allows that were already queued are dropped (non-security only; a security event Tetragon delivered is never dropped by policy). The reference verifier reports, per chain, how many batches each epoch built. |
 | `enc` | v2 only. `none` or `zstd`. Only `events` batches may be `zstd`: a `dropped` or `chain_reset` batch with `zstd` is `bad_header`. |
 | `payload_sha256` | SHA-256 of `payload` **as sent** (the compressed bytes when `enc` is `zstd`), lower-case hex. |
 

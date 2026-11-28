@@ -36,14 +36,14 @@ and normally stays away, but an agent whose store is TAMPERED cannot read that m
 | Field | Type | Semantics |
 | --- | --- | --- |
 | `seq` | `uint64` | Pinned (`docs/decisions/0032-seq-numbering-starts-at-one.md`): the first `AgentMessage` on a stream has `seq = 1`; every following message's `seq` is exactly the previous plus 1. Any other value -- 0, a gap, a regression, a repeat -- is a protocol error: the gateway sends `Terminate{PROTOCOL_ERROR}` and closes the stream. `internal/testcontroller.Server.Connect` enforces this on the first message today. |
-| `body` (oneof) | `Hello \| Heartbeat \| ApplyResult \| StateReport \| Alert` | Exactly one of these per message. |
+| `body` (oneof) | `Hello \| Heartbeat \| ApplyResult \| StateReport \| Alert \| TelemetryPolicyResult` | Exactly one of these per message. `TelemetryPolicyResult` (field 15) is section 10.7's. |
 
 ### 1.2 `ControllerMessage` (controller → agent), `control.proto:36-47`
 
 | Field | Type | Semantics |
 | --- | --- | --- |
 | `seq` | `uint64` | Same pinned rule (`docs/decisions/0032-seq-numbering-starts-at-one.md`), the controller's own, independent stream direction: first message `seq = 1`, then exactly +1. The agent closes the stream and reconnects (existing backoff) on any other value; it does not trust a `Terminate` from a peer whose own sequencing is already broken. |
-| `body` (oneof) | `HelloAck \| PolicyBundle \| StateRequest \| RotateIdentity \| TrustUpdate \| Terminate` | **This set is closed by design** (`control.proto:46`): "No exec, file write, shell, config-set, or debug messages exist by design." Do not add messages to this oneof without an ADR-equivalent review on the agent side — the agent's proto breaking-change CI gate (`docs/decisions/0010-proto-breaking-change-baseline.md`) will reject an uncoordinated change anyway. |
+| `body` (oneof) | `HelloAck \| PolicyBundle \| StateRequest \| RotateIdentity \| TrustUpdate \| Terminate \| TelemetryPolicy` | `TelemetryPolicy` (field 16, step 7b Part S) is section 10.7's signed telemetry policy. **This set is closed by design** (`control.proto:46`): "No exec, file write, shell, config-set, or debug messages exist by design." Do not add messages to this oneof without an ADR-equivalent review on the agent side — the agent's proto breaking-change CI gate (`docs/decisions/0010-proto-breaking-change-baseline.md`) will reject an uncoordinated change anyway. |
 
 ### 1.3 `Hello` (agent → controller, once per connection), `control.proto:49-66`
 
@@ -367,11 +367,12 @@ Status refinements:
 | `TETRAGON_UNHEALTHY` | Tetragon's `GetHealth` is not serving (checked every 5 s), or Tetragon restarted (detected as a new process behind its socket). | Architecture 10.4: quarantine if repeated 3x in 10 min. |
 | `TRUST_EXPIRED` | The agent's current trust root is expired: once per connection (after HelloAck) and again daily while it stays expired. Every bundle is rejected meanwhile (`REJECTED_SIGNATURE`, reason `trust root metadata has expired`); LKG stays enforced. | Send a `TrustUpdate`. |
 | `TAMPER` | The agent's store was found TAMPERED while running (a bundle, trust update or reconcile read it). From then on every bundle and trust update is rejected and reconcile is suspended (nothing Tetragon has loaded is changed) until operator re-enrollment. | Treat the host as compromised. |
-| `GUARDRAIL_REJECT` | A bundle was rejected `REJECTED_GUARDRAIL` or `REJECTED_CAPABILITY` by a guardrail. `detail`: the bundle digest and the reason, which names the rule (`guardrail rejection: G5`). | Fix the bundle; the agent's guardrails are compiled in. |
+| `GUARDRAIL_REJECT` | A bundle was rejected `REJECTED_GUARDRAIL` or `REJECTED_CAPABILITY` by a guardrail, or a telemetry policy `REJECTED_GUARDRAIL` (section 10.7). `detail`: the digest and the reason, which names the rule (`guardrail rejection: G5`, `guardrail rejection: event_types must keep process_kprobe`). Also raised at startup if a persisted telemetry policy no longer rebuilds; telemetry is then off until a new one is applied. | Fix the bundle or policy; the agent's guardrails are compiled in. |
 | `TRUST_UPDATE_REJECTED` | A `TrustUpdate` (or a step of it) was not adopted (section 10.5). | Check the root chain you sent. |
 | `ROLLBACK_FAILED` | A health-window rollback could not re-assert LKG (`ApplyResult.ROLLBACK_FAILED`). The agent is `DEGRADED`; Tetragon's loaded set may differ from LKG. | Treat as drift that the agent could not repair; architecture 10.4. |
 | `TETRAGON_ENV_COLLECTION` | Once per connection while `Hello.tetragon_env_collection` is `"on"` (section 1.3). relayd excludes and redacts environments, but Tetragon still collects them for every exec, holds them, and serves them to any other client of its socket or file exporter. | Fix the host's Tetragon configuration (drop `--enable-process-environment-variables`). |
 | `TELEMETRY_LOSS` | The agent's estimate of events Tetragon dropped without a signal (exits whose exec never arrived) exceeded 1 % of the exec and exit events it received in a minute (telemetry contract, `tetragon_unsignalled`). `detail` gives both numbers; the estimate is a lower bound. Rate-limited like every alert. | The host's Tetragon is overloaded or relayd reads too slowly; check its `tetragon_notify_overflowed_events_total`. |
+| `TELEMETRY_POLICY_EXPIRED` | The signed telemetry policy in force is past its `expires` (checked every reconcile cycle). It keeps applying: it can only add collection and redaction to the built-ins (section 10.7). | Send a newer telemetry policy. |
 | `HEALTH_UNVERIFIABLE` | A health window ended `ROLLED_BACK_UNVERIFIABLE` (ADR 0042). `detail`: `bundle <digest> epoch <n>: ` and the `ApplyResult.detail` above, with the measured sentinel latencies. | The host's event path is behind (an exec flood, or Tetragon's own backlog). Investigate the host's load; an enforce rollout to it is delayed, not lost. |
 | `KIND_UNSPECIFIED` or any other number | Never sent by this agent. | Log and keep it as an alert of unknown kind; never drop it. |
 
@@ -431,6 +432,7 @@ to report the tamper, and otherwise changes nothing:
 | Heartbeats with live `loaded_digest` and `health` and an empty `epochs` map | Tetragon's real loaded set, still reported; no epochs. |
 | `ApplyResult{REJECTED_TAMPERED}` for every bundle, `epoch: 0` | Nothing is verified or applied. |
 | `Alert{TRUST_UPDATE_REJECTED}` for every trust update | Nothing is adopted. |
+| `TelemetryPolicyResult{REJECTED_TAMPERED}` for every telemetry policy | Telemetry runs the built-in default; batches carry `telemetry_policy_epoch: 0`. |
 | `RotateIdentity` has no effect | The agent keeps the identity it has. |
 
 The agent never writes to Tetragon in this mode, so what Tetragon had loaded stays
@@ -439,3 +441,50 @@ re-enrollment. If you send `Terminate{REVOKED}`, it stops connecting for the lif
 the process and tries to persist the marker; it may not be able to, so after a restart
 it will connect again, and your gateway must refuse it (section 1).
 
+### 10.7 Signed telemetry policy (step 7b Part S, ADR 0039 section 11)
+
+`TelemetryPolicy{envelope}` carries a DSSE envelope with payloadType
+`application/vnd.relay.telemetrypolicy.v1+json`, signed by the **targets** role (the
+same keys and threshold as bundles), at most 1 MiB, never re-encoded. Its payload:
+
+```json
+{"schema":"relay.telemetrypolicy.v1","policy_id":"tp-0001","epoch":3,"scope":"telemetry",
+ "targets":{"host_uuids":["…"],"selector_digest":""},
+ "not_before":"2026-11-22T11:00:00Z","expires":"2026-12-22T11:00:00Z",
+ "event_types":["process_exit","process_kprobe","process_tracepoint","process_uprobe","process_lsm"],
+ "argv_patterns":["(--api-key=)\\S+"],
+ "deny_list":[{"event_types":["process_exec"],"binary_regex":["^/usr/bin/chatty$"]}],
+ "provenance":{"author":"…","approvers":["…"],"change_ref":"…","controller_build":""}}
+```
+
+| Field | Rule |
+| --- | --- |
+| `scope` | Exactly `"telemetry"`, the reserved scope with its own epoch. A bundle naming `telemetry` is `REJECTED_TARGET`, and relay.yaml may not list it. |
+| `epoch` | Greater than the host's telemetry epoch (`Hello.epochs["telemetry"]`, 0 until the first policy), by at most 1,000,000. A replay is `REJECTED_EPOCH`. |
+| `not_before`, `expires` | As for bundles: at most 90 days apart, ±300 s skew. A policy must be unexpired when it arrives. |
+| `event_types` | The GetEvents allow-list: distinct names from `process_exec`, `process_exit`, `process_kprobe`, `process_tracepoint`, `process_uprobe`, `process_lsm`. Must contain the four security types (kprobe, tracepoint, uprobe, LSM). |
+| `argv_patterns` | Added to the agent's built-in redaction (which nothing can remove) and to relay.yaml's local patterns. RE2 only, each 1–256 bytes, at most 32. |
+| `deny_list` | Tetragon `GetEventsRequest.deny_list` filters for non-security noise: each rule names event types (never a security type, never none) and optional `binary_regex` (RE2, at most 16 per rule, at most 16 rules). Patterns and regexes together at most 8 KiB. |
+| anything else | Unknown fields, including any YAML policy content, are `REJECTED_SCHEMA`. There is no `keep_env`. |
+
+The agent verifies it as a bundle is verified (architecture 7.4 steps 1–9 and 12; no
+Tetragon-version step), on the apply worker **after** the bundle apply in progress, one
+pending at a time (a newer one replaces a waiting one, which is answered `SUPERSEDED`).
+On acceptance it persists the envelope and the telemetry epoch in one store generation
+and puts the policy in force between batches: every batch is built under exactly one
+policy and its header's `telemetry_policy_epoch` names it (telemetry contract). It
+replies with one `TelemetryPolicyResult{policy_digest, epoch, status, detail}`:
+
+| `status` | Meaning |
+| --- | --- |
+| `APPLIED` | In force from the next batch; persisted, so it survives restarts. |
+| `REJECTED_SIGNATURE`, `REJECTED_TARGET`, `REJECTED_EPOCH`, `REJECTED_EXPIRED`, `REJECTED_SCHEMA` | As for bundles (section 6). |
+| `REJECTED_GUARDRAIL` | A guardrail above failed; `Alert{GUARDRAIL_REJECT}` too. |
+| `REJECTED_TAMPERED` | Tampered mode (section 10.6). |
+| `SUPERSEDED` | Replaced by a newer policy before it was processed. |
+| `APPLY_FAILED` | The telemetry pipeline is not running or refused it; nothing changed, unless `detail` says it was persisted (then it applies at the next start). |
+
+`TelemetryPolicyResult` shares the outbox bound with `ApplyResult` (16). An expired
+policy keeps applying and raises `TELEMETRY_POLICY_EXPIRED`. Removing `process_exec` or
+`process_exit` (or denying either) turns off the agent's `tetragon_unsignalled` loss
+estimate, which needs both.
