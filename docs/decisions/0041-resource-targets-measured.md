@@ -4,8 +4,8 @@
 
 Accepted (docs/reviews/step-07b-decisions-4.md: "G2 ... ADR 0041 Accepted"; section 10
 records the step 8 memory values and their verification). Proposed in
-(docs/prompts/step-07b.md P4 and Z4; docs/reviews/step-07b-decisions.md D0,
-D1, D2; docs/reviews/step-07b-decisions-2.md E1–E3). Amends architecture doc 8.13. The
+docs/prompts/step-07b.md P4 and Z4, docs/reviews/step-07b-decisions.md D0, D1 and D2,
+and docs/reviews/step-07b-decisions-2.md E1–E3. Amends architecture doc 8.13. The
 first decisions replaced the 6 µs gate with two gates (section 7). The second decisions
 retired the 15 % E3 gate: P5-CONTROL-UNDER-LOAD at saturation is the binding gate, and
 relayd's E3 CPU is report-only (section 9).
