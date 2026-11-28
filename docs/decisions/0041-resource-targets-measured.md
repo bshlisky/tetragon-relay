@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (docs/prompts/step-07b.md P4 and Z4; docs/reviews/step-07b-decisions.md D0,
+Accepted (docs/reviews/step-07b-decisions-4.md: "G2 ... ADR 0041 Accepted"; section 10
+records the step 8 memory values and their verification). Proposed in
+(docs/prompts/step-07b.md P4 and Z4; docs/reviews/step-07b-decisions.md D0,
 D1, D2; docs/reviews/step-07b-decisions-2.md E1–E3). Amends architecture doc 8.13. The
 first decisions replaced the 6 µs gate with two gates (section 7). The second decisions
 retired the 15 % E3 gate: P5-CONTROL-UNDER-LOAD at saturation is the binding gate, and
@@ -365,7 +367,62 @@ GC CPU, the scarcer resource.
 events/s, section 6 and the table below). The per-host disk budget comes from the
 customer; the contract's sizing formula covers the rest.
 
-## Decision (proposed)
+### 10. Tetragon's memory (step-07b-decisions-4.md G2)
+
+**The data (F1, step 7b report S4.13).** With production settings (no environment
+collection) Tetragon v1.8.0 plateaus at 1.1–1.5 GB under the exec flood. None of the
+size flags its `--help` lists bounds memory. With environment collection on it reached
+5 GB and was still growing; production runs without it (F4).
+
+**The step 8 values for `tetragon.service`** (decided; set by step 8's packaging, and
+verified now in the report-only `tetragon-memory` job's `g2-memoryhigh-2g` round):
+
+- **`MemoryHigh=2G`**: the plateau plus about 35 %. Crossing it throttles Tetragon and
+  reclaims memory; it does not kill.
+- **No `MemoryMax`.** A cgroup OOM kill would remove enforcement, the outcome this is
+  meant to prevent.
+- **`OOMScoreAdjust=-900`.** If the host runs out of memory, the kernel kills almost
+  anything before the enforcement daemon.
+
+**Visibility.** relayd reads Tetragon's cgroup `memory.current` and `memory.high`
+read-only (`/sys/fs/cgroup/<tetragon.service's cgroup>/`; cgroup v2 interface files are
+world-readable and `ProtectControlGroups` leaves the tree readable, so nothing is added
+to the unit). The heartbeat's `TetragonHealth` carries both
+(`memory_current_bytes`, `memory_high_bytes`; E3 S3 checks the heartbeat carries a
+non-zero value under the real unit). `Alert{TETRAGON_MEMORY}` fires once
+`memory.current` has stayed above `memory.high` (2 GiB when it is `max`) for more than
+60 s, checked on the reconcile scheduler's 5 s tick and rate-limited like every alert.
+relay-probe does not report it: it runs before relayd as a one-shot host-facts step and
+has no heartbeat to put it in.
+
+**Verified** (tetragon-memory job, run 46186327224, `dc36164`; about 7.5k execs/s for
+180 s, a client at 2,000 msgs/s; report only). `memory.current` every 10 s, the cgroup
+after the flood, the canary 60 s in, and relayd's own sentinel fired every 2 s through
+the flood (`e3tetra --mode=sentinel-lag`):
+
+| Round | memory.current | memory.events | oom_score_adj | Canary | Sentinel p50 / max |
+| --- | --- | --- | --- | --- | --- |
+| baseline (no MemoryHigh) | 374 MiB at 10 s, 2,561 MiB max, 2,464 MiB at 180 s | `high 0 oom 0 oom_kill 0` | 0 | 137 (killed) | 0 / 2 ms (90 of 91 arrived) |
+| **g2-memoryhigh-2g** (`MemoryHigh=2G OOMScoreAdjust=-900`) | 364 MiB at 10 s, **held at 1,929–2,047 MiB from 70 s on** | **`high 1787` `oom 0 oom_kill 0`**, `memory.max=max` | **-900** | **137 (killed)** | 0 / 18 ms (90 of 91 arrived) |
+| env-collection-on | VmRSS 8,402 MiB max, still growing | | 0 | 137 | |
+
+- **MemoryHigh holds** at its value: the kernel throttled Tetragon 1,787 times and never
+  OOM-killed it, and enforcement still worked (the canary was killed).
+- **The sentinel lag did not grow** under MemoryHigh (max 18 ms against 2 ms). In this
+  job the sentinel's process is long-lived and its GetEvents client is not relayd; the
+  30 s lag P5 sees (ADR 0042) did not appear here at all.
+- **This runner's plateau is higher than F1's.** The baseline here reached 2.2–2.5 GB,
+  against 1.1–1.5 GB in session 4's rounds (runs 46144942599, 46149882064), with the
+  same flood and client. So at `MemoryHigh=2G` Tetragon is throttled under this flood on
+  this runner. Step 8 question: step 7b report S5.9 Q1.
+- **The heartbeat field under the real unit** (e3 S3, same run):
+  `tetragon_memory_current=184324096 tetragon_memory_high=0` idle (e3's Tetragon unit
+  sets no MemoryHigh); up to 4,949,221,376 during e3's floods, where Tetragon runs with
+  environment collection on for T-S1.
+
+"Keep sensors on exit" (architecture 9.1) is decided in step 8.
+
+## Decision
 
 8.13's table becomes:
 
@@ -377,6 +434,7 @@ customer; the contract's sizing formula covers the rest.
 | Control plane under load | **Binding gate (E1.1):** E3 `P5-CONTROL-UNDER-LOAD`, with relayd shown to be at its quota during the flood: no heartbeat gap above 20 s, applies complete in their health window, an enforce bundle rolls back with heartbeats continuing, no watchdog timeout |
 | Event budget | `collector.max_event_rate` non_security events/s, default 2000, hard maximum 5000. Security events are not rate-limited. 5k/s of non_security events is above the default budget |
 | Apply latency, reconnect | unchanged |
+| Tetragon's memory (G2, step 8's unit) | `MemoryHigh=2G`, no `MemoryMax`, `OOMScoreAdjust=-900` on `tetragon.service`. Production Tetragon plateaus at 1.1–1.5 GB under the flood (F1). Reported in every heartbeat; `Alert{TETRAGON_MEMORY}` after 60 s above `MemoryHigh` (section 10) |
 | Spool capacity (D2, E3) | 2 GiB default, configurable. Stated as hours per GiB at a rate and ratio: on disk an event takes 23 B (E3's repetitive load, 21.5×) to 243 B (varied corpus, 4.5×), so 2 GiB holds **0.49–5.0 h at 5k events/s** and **2.5–25 h at 1k events/s** (2 GiB / (243 B × 1000/s) = 2.45 h). With the default budget, sustained non_security traffic is at most 2k/s (1.2–13 h per 2 GiB). Overflow drops non_security batches first. The per-host disk budget is the customer's; operators size the spool from the observed rate (contract formula) |
 
 ## Consequences
