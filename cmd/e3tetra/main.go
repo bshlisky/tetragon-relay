@@ -42,7 +42,7 @@ func run(args []string) error {
 	socket := fs.String("socket", "/var/run/tetragon/tetragon.sock", "Tetragon gRPC unix socket")
 	tetragonBinary := fs.String("tetragon-binary", "", "path to the Tetragon daemon binary (for internal/tetra's own socket-peer verification)")
 	relayGroup := fs.String("relay-group", "tetragon-relay", "POSIX group the socket must be owned by")
-	mode := fs.String("mode", "", "preload | list | check | delete | env-probe | add | drain")
+	mode := fs.String("mode", "", "preload | list | check | delete | env-probe | add | drain | sentinel-lag")
 	domain := fs.String("domain", "", "delete mode: the policy's domain (relayd loads its policies in domain \"relay-managed\")")
 	policyName := fs.String("policy-name", "e3-baseline", "preload mode: the TracingPolicy's metadata.name")
 	expectNames := fs.String("expect-names", "", "check mode: comma-separated list of policy names that must be exactly what is loaded (order-independent)")
@@ -51,6 +51,7 @@ func run(args []string) error {
 	probeFor := fs.Duration("duration", 20*time.Second, "env-probe and drain modes: how long to watch")
 	policyFile := fs.String("file", "", "add mode: a TracingPolicy YAML file to load (no domain)")
 	drainRate := fs.Int("rate", 0, "drain mode: read at most this many messages per second (0: as fast as possible)")
+	sentinelDir := fs.String("sentinel-dir", "/tmp/e3-sentinel", "sentinel-lag mode: the directory sentinels are opened in")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -103,8 +104,10 @@ func run(args []string) error {
 		return nil
 	case "drain":
 		return drain(client, *probeFor, *drainRate)
+	case "sentinel-lag":
+		return sentinelLag(client, *sentinelDir, *probeFor)
 	default:
-		return fmt.Errorf("--mode must be preload, list, check, delete, env-probe, add or drain, got %q", *mode)
+		return fmt.Errorf("--mode must be preload, list, check, delete, env-probe, add, drain or sentinel-lag, got %q", *mode)
 	}
 }
 

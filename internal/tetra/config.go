@@ -147,6 +147,11 @@ func (c Config) hostSELinuxEnforcingOrPermissive() bool {
 	return c.HostSELinuxMode == HostSELinuxEnforcing || c.HostSELinuxMode == HostSELinuxPermissive
 }
 
+// UnitCgroup is the cgroup v2 path (relative to the unified hierarchy's
+// root) Tetragon's socket peer must be in: its unit's cgroup. relayd reads
+// Tetragon's memory.current there (step-07b-decisions-4.md G2).
+func (c Config) UnitCgroup() string { return c.unitCgroupPath() }
+
 func (c Config) unitCgroupPath() string {
 	if c.UnitCgroupPath == "" {
 		return defaultUnitCgroupPath

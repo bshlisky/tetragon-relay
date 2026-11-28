@@ -163,6 +163,10 @@ const (
 	// applying (it can only add to the built-ins) until a newer one
 	// arrives (step-07b-decisions.md D3).
 	Alert_TELEMETRY_POLICY_EXPIRED Alert_Kind = 11
+	// Tetragon's cgroup memory.current stayed above its MemoryHigh (2 GiB
+	// if unset) for more than 60 s: the kernel is throttling and reclaiming
+	// it (step-07b-decisions-4.md G2).
+	Alert_TETRAGON_MEMORY Alert_Kind = 12
 )
 
 // Enum value maps for Alert_Kind.
@@ -180,6 +184,7 @@ var (
 		9:  "TETRAGON_ENV_COLLECTION",
 		10: "TELEMETRY_LOSS",
 		11: "TELEMETRY_POLICY_EXPIRED",
+		12: "TETRAGON_MEMORY",
 	}
 	Alert_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED":         0,
@@ -194,6 +199,7 @@ var (
 		"TETRAGON_ENV_COLLECTION":  9,
 		"TELEMETRY_LOSS":           10,
 		"TELEMETRY_POLICY_EXPIRED": 11,
+		"TETRAGON_MEMORY":          12,
 	}
 )
 
@@ -931,8 +937,13 @@ type TetragonHealth struct {
 	ProcessStartTimeUnix uint64                 `protobuf:"varint,3,opt,name=process_start_time_unix,json=processStartTimeUnix,proto3" json:"process_start_time_unix,omitempty"`
 	RestartsSinceBoot    uint32                 `protobuf:"varint,4,opt,name=restarts_since_boot,json=restartsSinceBoot,proto3" json:"restarts_since_boot,omitempty"`
 	Detail               string                 `protobuf:"bytes,5,opt,name=detail,proto3" json:"detail,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Tetragon's cgroup memory.current and memory.high, read-only from
+	// tetragon.service's cgroup (step-07b-decisions-4.md G2). 0 means
+	// unreadable; memory_high_bytes is also 0 when memory.high is "max".
+	MemoryCurrentBytes uint64 `protobuf:"varint,6,opt,name=memory_current_bytes,json=memoryCurrentBytes,proto3" json:"memory_current_bytes,omitempty"`
+	MemoryHighBytes    uint64 `protobuf:"varint,7,opt,name=memory_high_bytes,json=memoryHighBytes,proto3" json:"memory_high_bytes,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *TetragonHealth) Reset() {
@@ -998,6 +1009,20 @@ func (x *TetragonHealth) GetDetail() string {
 		return x.Detail
 	}
 	return ""
+}
+
+func (x *TetragonHealth) GetMemoryCurrentBytes() uint64 {
+	if x != nil {
+		return x.MemoryCurrentBytes
+	}
+	return 0
+}
+
+func (x *TetragonHealth) GetMemoryHighBytes() uint64 {
+	if x != nil {
+		return x.MemoryHighBytes
+	}
+	return 0
 }
 
 type StateReport struct {
@@ -1703,13 +1728,15 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x11REJECTED_TAMPERED\x10\f\x12\x18\n" +
 	"\x14REJECTED_AGENT_STATE\x10\r\x12\x13\n" +
 	"\x0fROLLBACK_FAILED\x10\x0e\x12\x1c\n" +
-	"\x18ROLLED_BACK_UNVERIFIABLE\x10\x0f\"\xc3\x01\n" +
+	"\x18ROLLED_BACK_UNVERIFIABLE\x10\x0f\"\xa1\x02\n" +
 	"\x0eTetragonHealth\x12\x18\n" +
 	"\aserving\x18\x01 \x01(\bR\aserving\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x125\n" +
 	"\x17process_start_time_unix\x18\x03 \x01(\x04R\x14processStartTimeUnix\x12.\n" +
 	"\x13restarts_since_boot\x18\x04 \x01(\rR\x11restartsSinceBoot\x12\x16\n" +
-	"\x06detail\x18\x05 \x01(\tR\x06detail\"\xe8\x02\n" +
+	"\x06detail\x18\x05 \x01(\tR\x06detail\x120\n" +
+	"\x14memory_current_bytes\x18\x06 \x01(\x04R\x12memoryCurrentBytes\x12*\n" +
+	"\x11memory_high_bytes\x18\a \x01(\x04R\x0fmemoryHighBytes\"\xe8\x02\n" +
 	"\vStateReport\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12A\n" +
 	"\x06epochs\x18\x02 \x03(\v2).relay.control.v1.StateReport.EpochsEntryR\x06epochs\x12#\n" +
@@ -1724,11 +1751,11 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +
 	"\aenabled\x18\x03 \x01(\bR\aenabled\x12)\n" +
-	"\x10canonical_sha256\x18\x04 \x01(\fR\x0fcanonicalSha256\"\xfd\x02\n" +
+	"\x10canonical_sha256\x18\x04 \x01(\fR\x0fcanonicalSha256\"\x92\x03\n" +
 	"\x05Alert\x120\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1c.relay.control.v1.Alert.KindR\x04kind\x12\x16\n" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail\x12\x1b\n" +
-	"\tunix_time\x18\x03 \x01(\x03R\bunixTime\"\x8c\x02\n" +
+	"\tunix_time\x18\x03 \x01(\x03R\bunixTime\"\xa1\x02\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05DRIFT\x10\x01\x12\x16\n" +
@@ -1743,7 +1770,8 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x17TETRAGON_ENV_COLLECTION\x10\t\x12\x12\n" +
 	"\x0eTELEMETRY_LOSS\x10\n" +
 	"\x12\x1c\n" +
-	"\x18TELEMETRY_POLICY_EXPIRED\x10\v\"^\n" +
+	"\x18TELEMETRY_POLICY_EXPIRED\x10\v\x12\x13\n" +
+	"\x0fTETRAGON_MEMORY\x10\f\"^\n" +
 	"\bHelloAck\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12<\n" +
 	"\x1aheartbeat_interval_seconds\x18\x02 \x01(\rR\x18heartbeatIntervalSeconds\"*\n" +

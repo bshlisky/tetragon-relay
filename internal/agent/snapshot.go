@@ -26,6 +26,9 @@ type RealSnapshotProvider struct {
 	Store  *store.Store
 	Client snapshotTetragonClient
 	Scopes []string
+	// Memory, if set, fills TetragonHealth's memory fields (G2); a read
+	// error leaves them 0.
+	Memory TetragonMemoryReader
 }
 
 // Snapshot implements SnapshotProvider.
@@ -43,5 +46,10 @@ func (p *RealSnapshotProvider) Snapshot(ctx context.Context) (StateSnapshot, err
 		epochs[scope] = e
 	}
 	snap.Epochs = epochs
+	if p.Memory != nil && snap.Health != nil {
+		if cur, high, err := p.Memory(); err == nil {
+			snap.Health.MemoryCurrentBytes, snap.Health.MemoryHighBytes = cur, high
+		}
+	}
 	return snap, nil
 }

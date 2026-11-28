@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -93,3 +94,19 @@ var errSnapshotListFailed = &snapshotTestError{"list failed"}
 type snapshotTestError struct{ msg string }
 
 func (e *snapshotTestError) Error() string { return e.msg }
+
+// G2: the heartbeat's Tetragon health carries its cgroup memory; a read
+// error leaves the fields 0.
+func TestRealSnapshotProvider_TetragonMemory(t *testing.T) {
+	st := openTestStore(t)
+	p := &RealSnapshotProvider{Store: st, Client: &fakeSnapshotClient{}, Memory: func() (uint64, uint64, error) { return 1500 << 20, 2 << 30, nil }}
+	snap, err := p.Snapshot(context.Background())
+	if err != nil || snap.Health.GetMemoryCurrentBytes() != 1500<<20 || snap.Health.GetMemoryHighBytes() != 2<<30 {
+		t.Fatalf("health = %v, err %v", snap.Health, err)
+	}
+	p.Memory = func() (uint64, uint64, error) { return 0, 0, errors.New("EACCES") }
+	snap, err = p.Snapshot(context.Background())
+	if err != nil || snap.Health.GetMemoryCurrentBytes() != 0 {
+		t.Fatalf("health = %v, err %v", snap.Health, err)
+	}
+}

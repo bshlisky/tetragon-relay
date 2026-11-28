@@ -173,6 +173,8 @@ type ReconcileScheduler struct {
 	Clock    func() time.Time
 	// Interval is the periodic reconcile interval; zero means 60 s.
 	Interval time.Duration
+	// Memory, if set, is checked on every tick (G2).
+	Memory *TetragonMemoryWatch
 
 	// checkEvery overrides sessionLivenessTouchInterval (tests only).
 	checkEvery time.Duration
@@ -210,6 +212,9 @@ func (s *ReconcileScheduler) Run(ctx context.Context) {
 		s.Liveness.Touch(reconcileSchedulerComponent)
 		pid, _ := s.Peer()
 		now := s.Clock()
+		if s.Memory != nil {
+			s.Memory.Check(now)
+		}
 		if pid != 0 && lastPID != 0 && pid != lastPID {
 			detail := fmt.Sprintf("Tetragon restarted (socket peer pid %d -> %d); reconciling now", lastPID, pid)
 			s.Auditor.Record(AuditEvent{Step: "tetragon_restarted", Detail: detail})

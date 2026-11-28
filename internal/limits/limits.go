@@ -512,6 +512,16 @@ var TelemetryEventTypes = []string{"process_exec", "process_exit", "process_kpro
 // (step-07b-decisions.md D3).
 var TelemetryProtectedEventTypes = []string{"process_kprobe", "process_lsm", "process_tracepoint", "process_uprobe"}
 
+// TetragonMemoryHigh is tetragon.service's MemoryHigh (step-07b-decisions-4.md
+// G2: the 1.1–1.5 GB plateau plus about 35 %). TETRAGON_MEMORY compares
+// against the cgroup's memory.high when it is set, and against this when
+// it is "max".
+const TetragonMemoryHigh = 2 << 30
+
+// TetragonMemoryAlertAfter is how long Tetragon must stay above its
+// MemoryHigh before Alert{TETRAGON_MEMORY} (G2).
+const TetragonMemoryAlertAfter = 60 * time.Second
+
 // TelemetryScope is the epoch scope of the signed telemetry policy. It is
 // reserved: a policy bundle naming it is REJECTED_TARGET, and
 // host.allowed_scopes may not contain it (D3).

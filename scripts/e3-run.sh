@@ -448,6 +448,10 @@ scenario_s3() {
 	start_unit || ok=false
 	wait "${ctrl_pid}" || ok=false
 	cat /tmp/e3controller-s3.log
+	# G2: relayd reads Tetragon's cgroup memory.current under the real
+	# unit's sandbox (no added privilege), and the heartbeat carries it.
+	grep -qE 'tetragon_memory_current=[1-9]' /tmp/e3controller-s3.log || { echo "G2: no heartbeat carries Tetragon's memory.current" >&2; ok=false; }
+	sudo cat /sys/fs/cgroup/system.slice/tetragon.service/memory.current /sys/fs/cgroup/system.slice/tetragon.service/memory.high 2>&1 | sed 's/^/G2 tetragon.service cgroup: /'
 	no_sandbox_read_failures || ok=false
 	check_baseline_unchanged || ok=false
 	scenario_journal

@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestCgroupV2Path(t *testing.T) {
 	p, err := cgroupV2Path([]byte("12:cpu:/x\n0::/system.slice/tetragon-relay.service\n"))
@@ -22,5 +26,40 @@ func TestParseCPUStat(t *testing.T) {
 	}
 	if _, _, err := parseCPUStat([]byte("usage_usec 1\n")); err == nil {
 		t.Fatal("accepted a cpu.stat without nr_throttled")
+	}
+}
+
+func TestReadMemory(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, v string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := readMemory(dir); err == nil {
+		t.Fatal("no memory.current, no error")
+	}
+	write("memory.current", "1234567\n")
+	if c, h, err := readMemory(dir); err != nil || c != 1234567 || h != 0 {
+		t.Fatalf("no memory.high: %d %d %v", c, h, err)
+	}
+	write("memory.high", "max\n")
+	if c, h, err := readMemory(dir); err != nil || c != 1234567 || h != 0 {
+		t.Fatalf("max: %d %d %v", c, h, err)
+	}
+	write("memory.high", "2147483648\n")
+	if c, h, err := readMemory(dir); err != nil || h != 2147483648 || c != 1234567 {
+		t.Fatalf("2G: %d %d %v", c, h, err)
+	}
+	write("memory.high", "x")
+	if _, _, err := readMemory(dir); err == nil {
+		t.Fatal("bad memory.high accepted")
+	}
+	write("memory.current", "x")
+	if _, _, err := readMemory(dir); err == nil {
+		t.Fatal("bad memory.current accepted")
+	}
+	if r := tetragonMemory("system.slice/tetragon.service"); r == nil {
+		t.Fatal("nil reader")
 	}
 }

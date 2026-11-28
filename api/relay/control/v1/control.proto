@@ -132,6 +132,11 @@ message TetragonHealth {
   uint64 process_start_time_unix    = 3;
   uint32 restarts_since_boot        = 4;
   string detail                     = 5;
+  // Tetragon's cgroup memory.current and memory.high, read-only from
+  // tetragon.service's cgroup (step-07b-decisions-4.md G2). 0 means
+  // unreadable; memory_high_bytes is also 0 when memory.high is "max".
+  uint64 memory_current_bytes       = 6;
+  uint64 memory_high_bytes          = 7;
 }
 
 message StateReport {
@@ -178,6 +183,10 @@ message Alert {
     // applying (it can only add to the built-ins) until a newer one
     // arrives (step-07b-decisions.md D3).
     TELEMETRY_POLICY_EXPIRED = 11;
+    // Tetragon's cgroup memory.current stayed above its MemoryHigh (2 GiB
+    // if unset) for more than 60 s: the kernel is throttling and reclaiming
+    // it (step-07b-decisions-4.md G2).
+    TETRAGON_MEMORY = 12;
   }
   Kind   kind      = 1;
   string detail    = 2; // bounded 4 KiB, no secrets

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/bshlisky/tetragon-relay/internal/agent"
 )
 
 // ownCPUStat returns relayd's own cgroup v2 usage_usec and nr_throttled
@@ -68,4 +70,35 @@ func parseCPUStat(stat []byte) (usageUsec, nrThrottled uint64, err error) {
 		return 0, 0, fmt.Errorf("cpu.stat lacks usage_usec or nr_throttled")
 	}
 	return usageUsec, nrThrottled, nil
+}
+
+// tetragonMemory reads Tetragon's unit cgroup memory.current and
+// memory.high (step-07b-decisions-4.md G2). Read-only, like ownCPUStat:
+// cgroup v2 interface files are world-readable and ProtectControlGroups
+// leaves /sys/fs/cgroup readable, so no privilege is added; E3 shows the
+// heartbeat carrying it under the real unit.
+func tetragonMemory(unitCgroup string) agent.TetragonMemoryReader {
+	dir := filepath.Join("/sys/fs/cgroup", filepath.Clean("/"+unitCgroup))
+	return func() (uint64, uint64, error) { return readMemory(dir) }
+}
+
+func readMemory(dir string) (current, high uint64, err error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "memory.current")) //nolint:gosec // G304: Tetragon's unit cgroup, a fixed path
+	if err != nil {
+		return 0, 0, err
+	}
+	current, err = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("memory.current: %w", err)
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, "memory.high")) //nolint:gosec // G304: as above
+	if err != nil {
+		return current, 0, nil //nolint:nilerr // memory.high unreadable: treated as unset
+	}
+	if v := strings.TrimSpace(string(raw)); v != "max" {
+		if high, err = strconv.ParseUint(v, 10, 64); err != nil {
+			return 0, 0, fmt.Errorf("memory.high: %w", err)
+		}
+	}
+	return current, high, nil
 }

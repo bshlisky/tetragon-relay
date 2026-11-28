@@ -29,6 +29,11 @@ BPF_LIB="$(dirname "${TETRAGON_BIN}")/../lib/tetragon/bpf"
 
 log() { printf '\n== %s ==\n' "$*"; }
 
+# UNIT_PROPS are extra systemd properties for Tetragon's transient unit
+# (G2: MemoryHigh, OOMScoreAdjust); empty for the F1 rounds.
+UNIT_PROPS=()
+CG=/sys/fs/cgroup/system.slice/tetragon.service
+
 stop_tetragon() {
 	sudo systemctl stop tetragon.service 2>/dev/null || true
 	sudo systemctl reset-failed tetragon.service 2>/dev/null || true
@@ -41,7 +46,9 @@ stop_tetragon() {
 start_tetragon() {
 	stop_tetragon
 	sudo rm -f "${SOCK}"
-	sudo systemd-run --unit=tetragon --collect --property=Type=simple \
+	local props=() p
+	for p in "${UNIT_PROPS[@]}"; do props+=("--property=${p}"); done
+	sudo systemd-run --unit=tetragon --collect --property=Type=simple "${props[@]}" \
 		"${TETRAGON_BIN}" --server-address "unix://${SOCK}" --tracing-policy-dir "${TP_DIR}" \
 		--bpf-lib "${BPF_LIB}" --metrics-server 127.0.0.1:2112 "$@" >/dev/null
 	for _ in $(seq 1 60); do
@@ -79,15 +86,21 @@ round() {
 	"${BIN_DIR}/e3tetra" --mode=add --file /tmp/f1-kill.yaml --tetragon-binary "${TETRAGON_BIN}" || { echo "F1 ${name}: policy load failed"; return 0; }
 	"${BIN_DIR}/e3tetra" --mode=drain --duration "$((F1_FLOOD_SECS + 20))s" --rate "${rate}" --tetragon-binary "${TETRAGON_BIN}" >/tmp/f1-drain.out 2>&1 &
 	drain_pid=$!
+	# G2: relayd's own sentinel, fired every 2 s through the flood, so each
+	# round reports the lag a health window would see.
+	"${BIN_DIR}/e3tetra" --mode=sentinel-lag --duration "${F1_FLOOD_SECS}s" --tetragon-binary "${TETRAGON_BIN}" >/tmp/f1-sentinel.out 2>&1 &
+	local sentinel_pid=$!
 	sleep 5
 	ov0=$(tetragon_overflow)
 	first=$(tetragon_rss)
 	"${BIN_DIR}/e3execflood" --workers "${F1_WORKERS}" --duration "${F1_FLOOD_SECS}s" >/tmp/f1-flood.out 2>&1 &
 	flood_pid=$!
+	local cgseries=""
 	for t in $(seq 10 10 "${F1_FLOOD_SECS}"); do
 		sleep 10
 		rss=$(tetragon_rss)
 		series="${series} ${t}s=$((rss / 1024))M"
+		cgseries="${cgseries} ${t}s=$(($(cat "${CG}/memory.current" 2>/dev/null || echo 0) / 1048576))M"
 		[ "${rss}" -gt "${max}" ] && max=${rss}
 		[ "${t}" = 60 ] && rc=$(run_canary)
 		[ "${t}" = 120 ] && at120=${rss}
@@ -95,10 +108,15 @@ round() {
 	done
 	wait "${flood_pid}" || true
 	wait "${drain_pid}" || true
+	wait "${sentinel_pid}" || true
 	ov1=$(tetragon_overflow)
 	cat /tmp/f1-flood.out
 	cat /tmp/f1-drain.out
 	echo "F1 ${name} VmRSS:${series}"
+	echo "F1 ${name} cgroup memory.current:${cgseries}"
+	echo "F1 ${name} cgroup memory.high=$(cat "${CG}/memory.high" 2>/dev/null) memory.max=$(cat "${CG}/memory.max" 2>/dev/null) memory.events: $(tr '\n' ' ' <"${CG}/memory.events" 2>/dev/null)"
+	echo "F1 ${name} oom_score_adj=$(sudo cat "/proc/$(systemctl show tetragon.service -p MainPID --value)/oom_score_adj" 2>/dev/null)"
+	sed "s/^/F1 ${name} /" /tmp/f1-sentinel.out
 	awk -v n="${name}" -v f="${first}" -v m="${max}" -v a="${at120}" -v l="${last}" -v rc="${rc}" -v o0="${ov0:-0}" -v o1="${ov1:-0}" 'BEGIN {
 		g = (a > 0) ? 100 * (l - a) / a : 0
 		printf "F1 RESULT %s: rss_before=%dM rss_max=%dM rss_end=%dM growth_last_60s=%.1f%% plateau=%s canary_rc=%s (137 = killed) notify_overflowed=+%d\n", n, f / 1024, m / 1024, l / 1024, g, (g < 5 && g > -50) ? "yes" : "no", rc, o1 - o0
@@ -147,6 +165,14 @@ POLICY
 
 	round baseline-slow-client 100
 	round baseline "${F1_CLIENT_RATE}"
+	# G2 (step-07b-decisions-4.md): the step 8 settings on tetragon.service,
+	# production flags (no environment collection): MemoryHigh=2G (the
+	# plateau plus about 35 %), no MemoryMax, OOMScoreAdjust=-900. Report:
+	# the canary kill, memory.current against memory.high (memory.events
+	# "high" counts throttling), and the sentinel lag.
+	UNIT_PROPS=(MemoryHigh=2G OOMScoreAdjust=-900)
+	round g2-memoryhigh-2g "${F1_CLIENT_RATE}"
+	UNIT_PROPS=()
 	# e3's Tetragon runs with environment collection on (V2); production
 	# won't (F4). One round shows what that costs in memory.
 	round env-collection-on "${F1_CLIENT_RATE}" --enable-process-environment-variables

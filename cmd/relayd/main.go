@@ -325,7 +325,8 @@ func run(configPath string, auditor *agentAuditor) error {
 
 	// Hello and Heartbeat report the telemetry scope's epoch too (0 until a
 	// signed telemetry policy is applied; ADR 0039 section 11).
-	snapshotProvider := &agent.RealSnapshotProvider{Store: startupResult.Store, Client: tetraClient, Scopes: append(slices.Clone(cfg.AllowedScopes), limits.TelemetryScope)}
+	tetragonMem := tetragonMemory(tetraCfg.UnitCgroup())
+	snapshotProvider := &agent.RealSnapshotProvider{Store: startupResult.Store, Client: tetraClient, Scopes: append(slices.Clone(cfg.AllowedScopes), limits.TelemetryScope), Memory: tetragonMem}
 	controlLoop, err := agent.NewControlLoop(sm, auditor, time.Now, snapshotProvider, &agent.RealIdentityRotator{CertManager: certManager})
 	if err != nil {
 		cancelSession()
@@ -460,6 +461,7 @@ func run(configPath string, auditor *agentAuditor) error {
 	scheduler := &agent.ReconcileScheduler{
 		Worker: worker, Peer: tetraClient.Peer, Probe: engine.TetragonServing,
 		Alerter: alerter, Auditor: auditor, Liveness: liveness, Clock: time.Now,
+		Memory: &agent.TetragonMemoryWatch{Read: tetragonMem, Alerter: alerter, Auditor: auditor},
 	}
 	go scheduler.Run(sessionCtx)
 
