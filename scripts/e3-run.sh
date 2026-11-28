@@ -1667,8 +1667,12 @@ main() {
 		# then the identity scenarios.
 		if [ "${E3_SCENARIOS:-all}" = p5 ]; then
 			# P5 alone (the nightly's monitor case, G3; one-off report-only
-			# runs, G1). S10 adopts the v3 root that signs P5's bundles,
-			# and S12 puts e3-admin-kill into the monitor history (G5).
+			# runs, G1). S1/S2's unit starts provision the SRK testenroll
+			# needs (run 46182641396: "SRK not provisioned"); S10 adopts the
+			# v3 root that signs P5's bundles, and S12 puts e3-admin-kill
+			# into the monitor history (G5).
+			scenario_s1
+			scenario_s2
 			if run_testenroll; then
 				scenario_s10
 				scenario_s12
