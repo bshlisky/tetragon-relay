@@ -157,6 +157,7 @@ type TelemetryRate interface {
 type JobSink interface {
 	SubmitBundle(envelope []byte)
 	SubmitTrustUpdate(signedRoots [][]byte)
+	SubmitTelemetryPolicy(envelope []byte)
 }
 
 // NewControlLoop constructs a ControlLoop, rejecting any nil dependency.
@@ -254,6 +255,20 @@ func (cl *ControlLoop) HandleControllerMessage(ctx context.Context, seqTracker *
 			return Outcome{Reply: cl.wrap(out, applyResultMessage(result))}, nil
 		}
 		cl.Jobs.SubmitBundle(body.Bundle.GetEnvelope())
+		return Outcome{}, nil
+
+	case *controlv1.ControllerMessage_TelemetryPolicy:
+		// ADR 0039 section 11: verified and applied on the apply worker,
+		// after the bundle apply in progress; the worker replies.
+		if cl.Jobs == nil {
+			result := &controlv1.TelemetryPolicyResult{
+				PolicyDigest: bundleDigest(body.TelemetryPolicy.GetEnvelope()),
+				Status:       controlv1.ApplyResult_APPLY_FAILED,
+				Detail:       "relayd has no apply worker configured",
+			}
+			return Outcome{Reply: cl.wrap(out, telemetryPolicyMessage(result))}, nil
+		}
+		cl.Jobs.SubmitTelemetryPolicy(body.TelemetryPolicy.GetEnvelope())
 		return Outcome{}, nil
 
 	case *controlv1.ControllerMessage_TrustUpdate:

@@ -45,7 +45,12 @@ func NewOutbox(auditor Auditor) (*Outbox, error) {
 	return &Outbox{auditor: auditor, notify: make(chan struct{}, 1)}, nil
 }
 
-func isApplyResult(m *controlv1.AgentMessage) bool { return m.GetApplyResult() != nil }
+// isApplyResult reports whether m is in the results class: an
+// ApplyResult or a TelemetryPolicyResult (both are the controller's record
+// of a signed change).
+func isApplyResult(m *controlv1.AgentMessage) bool {
+	return m.GetApplyResult() != nil || m.GetTelemetryPolicyResult() != nil
+}
 
 // Push queues msg (its Seq is ignored and later overwritten). If msg's
 // class is at its bound, the oldest queued message of the same class is
@@ -67,8 +72,12 @@ func (o *Outbox) Push(msg *controlv1.AgentMessage) {
 	}
 	o.mu.Unlock()
 	if dropped != nil {
-		r := dropped.GetApplyResult()
-		o.auditor.Record(AuditEvent{Step: "outbox_apply_result_dropped", Detail: fmt.Sprintf("outbox holds %d ApplyResults; dropped the oldest: bundle %x status=%s epoch=%d", limits.MaxOutboxApplyResults, r.GetBundleDigest(), r.GetStatus(), r.GetEpoch())})
+		if r := dropped.GetApplyResult(); r != nil {
+			o.auditor.Record(AuditEvent{Step: "outbox_apply_result_dropped", Detail: fmt.Sprintf("outbox holds %d results; dropped the oldest: bundle %x status=%s epoch=%d", limits.MaxOutboxApplyResults, r.GetBundleDigest(), r.GetStatus(), r.GetEpoch())})
+		} else {
+			r := dropped.GetTelemetryPolicyResult()
+			o.auditor.Record(AuditEvent{Step: "outbox_apply_result_dropped", Detail: fmt.Sprintf("outbox holds %d results; dropped the oldest: telemetry policy %x status=%s epoch=%d", limits.MaxOutboxApplyResults, r.GetPolicyDigest(), r.GetStatus(), r.GetEpoch())})
+		}
 	}
 	select {
 	case o.notify <- struct{}{}:

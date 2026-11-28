@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/bshlisky/tetragon-relay/internal/controlclient"
 	"github.com/bshlisky/tetragon-relay/internal/hostprobe"
 	"github.com/bshlisky/tetragon-relay/internal/identity"
+	"github.com/bshlisky/tetragon-relay/internal/limits"
 	"github.com/bshlisky/tetragon-relay/internal/store"
 	"github.com/bshlisky/tetragon-relay/internal/tetra"
 	"github.com/bshlisky/tetragon-relay/internal/tpm"
@@ -321,7 +323,9 @@ func run(configPath string, auditor *agentAuditor) error {
 		return err
 	}
 
-	snapshotProvider := &agent.RealSnapshotProvider{Store: startupResult.Store, Client: tetraClient, Scopes: cfg.AllowedScopes}
+	// Hello and Heartbeat report the telemetry scope's epoch too (0 until a
+	// signed telemetry policy is applied; ADR 0039 section 11).
+	snapshotProvider := &agent.RealSnapshotProvider{Store: startupResult.Store, Client: tetraClient, Scopes: append(slices.Clone(cfg.AllowedScopes), limits.TelemetryScope)}
 	controlLoop, err := agent.NewControlLoop(sm, auditor, time.Now, snapshotProvider, &agent.RealIdentityRotator{CertManager: certManager})
 	if err != nil {
 		cancelSession()
@@ -350,6 +354,12 @@ func run(configPath string, auditor *agentAuditor) error {
 	if err != nil {
 		cancelSession()
 		return fmt.Errorf("new trust state: %w", err)
+	}
+	tpSink := &telemetrySink{local: cfg.ArgvPatterns}
+	tpRestored, tpErr := restoreTelemetryPolicy(startupResult.Store)
+	if tpErr != nil {
+		auditor.Record(agent.AuditEvent{Step: "telemetry_policy_restore_failed", Detail: "the persisted telemetry policy does not rebuild; telemetry stays off rather than drop its redaction", Err: tpErr})
+		alerter.Raise(controlv1.Alert_GUARDRAIL_REJECT, "persisted telemetry policy does not rebuild; telemetry is off until a new one is applied: "+tpErr.Error())
 	}
 	worker, err := agent.NewApplyWorker(agent.ApplyWorkerConfig{
 		Deps: agent.BundleDeps{
@@ -381,6 +391,7 @@ func run(configPath string, auditor *agentAuditor) error {
 		Liveness:     liveness,
 		Clock:        time.Now,
 		HealthWindow: cfg.HealthWindow,
+		Telemetry:    &agent.TelemetryPolicyConfig{Store: startupResult.Store, Sink: tpSink, Current: tpRestored},
 	})
 	if err != nil {
 		cancelSession()
@@ -393,18 +404,24 @@ func run(configPath string, auditor *agentAuditor) error {
 	// Step 7a (ADR 0039): the telemetry pipeline, on its own connection.
 	// It shares only two narrow interfaces with the control path: epochs
 	// for its headers, and HeartbeatStats for the heartbeat.
-	if pipeline, terr := startTelemetry(sessionCtx, telemetryDeps{
-		cfg: cfg, auditor: auditor, sealer: tpmComponents.Sealer, tetraClient: tetraClient, liveness: liveness,
-		bootID: bootID, epochs: storeEpochs(startupResult.Store, cfg.AllowedScopes), e3: knobs,
-		clientCert: func() tls.Certificate { return clientCertificate(certManager.Chain(), hostSigner) },
-		caBundle:   enrollmentBundle,
-		onLoss: func(missing, received uint64) {
-			alerter.Raise(controlv1.Alert_TELEMETRY_LOSS, fmt.Sprintf("Tetragon dropped at least %d exec events without a signal in the last interval (exits with no exec), against %d exec and exit events received: above 1 %%. The count is a lower bound, declared in the chain as tetragon_unsignalled.", missing, received))
-		},
-	}); terr != nil {
-		auditor.Record(agent.AuditEvent{Step: "telemetry_disabled", Detail: "telemetry pipeline did not start; enforcement and the control session continue", Err: terr})
-	} else {
-		controlLoop.Telemetry = pipeline
+	// A persisted telemetry policy that does not rebuild keeps telemetry off
+	// (recorded above).
+	if tpErr == nil {
+		if pipeline, terr := startTelemetry(sessionCtx, telemetryDeps{
+			cfg: cfg, auditor: auditor, sealer: tpmComponents.Sealer, tetraClient: tetraClient, liveness: liveness,
+			bootID: bootID, epochs: storeEpochs(startupResult.Store, cfg.AllowedScopes), e3: knobs,
+			clientCert: func() tls.Certificate { return clientCertificate(certManager.Chain(), hostSigner) },
+			caBundle:   enrollmentBundle,
+			policy:     tpRestored,
+			onLoss: func(missing, received uint64) {
+				alerter.Raise(controlv1.Alert_TELEMETRY_LOSS, fmt.Sprintf("Tetragon dropped at least %d exec events without a signal in the last interval (exits with no exec), against %d exec and exit events received: above 1 %%. The count is a lower bound, declared in the chain as tetragon_unsignalled.", missing, received))
+			},
+		}); terr != nil {
+			auditor.Record(agent.AuditEvent{Step: "telemetry_disabled", Detail: "telemetry pipeline did not start; enforcement and the control session continue", Err: terr})
+		} else {
+			controlLoop.Telemetry = pipeline
+			tpSink.pipeline.Store(pipeline)
+		}
 	}
 	trustExpiry := &agent.TrustExpiryMonitor{Trust: trustState, Alerter: alerter, Clock: time.Now}
 

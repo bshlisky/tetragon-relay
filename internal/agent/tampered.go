@@ -66,6 +66,22 @@ func (j *TamperedJobs) SubmitBundle(envelope []byte) {
 	}))
 }
 
+// SubmitTelemetryPolicy answers the telemetry policy with
+// REJECTED_TAMPERED (D3): tampered mode runs the built-in default,
+// telemetry_policy_epoch 0. The envelope is only hashed.
+func (j *TamperedJobs) SubmitTelemetryPolicy(envelope []byte) {
+	digest := bundleDigest(envelope)
+	j.auditor.Record(AuditEvent{Step: "telemetry_policy_rejected", Detail: fmt.Sprintf("telemetry policy %x: %s", digest, tamperedTelemetryDetail)})
+	j.outbox.Push(telemetryPolicyMessage(&controlv1.TelemetryPolicyResult{
+		PolicyDigest: digest,
+		Status:       controlv1.ApplyResult_REJECTED_TAMPERED,
+		Detail:       tamperedTelemetryDetail,
+	}))
+}
+
+// tamperedTelemetryDetail is TelemetryPolicyResult.detail in tampered mode.
+const tamperedTelemetryDetail = "store TAMPERED: telemetry runs the built-in default; every telemetry policy is rejected until operator re-enrollment"
+
 // SubmitTrustUpdate raises TRUST_UPDATE_REJECTED; nothing is adopted.
 func (j *TamperedJobs) SubmitTrustUpdate(signedRoots [][]byte) {
 	j.auditor.Record(AuditEvent{Step: "trust_update_rejected", Detail: fmt.Sprintf("%d root(s): %s", len(signedRoots), tamperedTrustDetail)})

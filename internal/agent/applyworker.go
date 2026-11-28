@@ -46,6 +46,10 @@ type ApplyWorkerConfig struct {
 	// back.
 	HealthWindow time.Duration
 
+	// Telemetry, if set, lets the worker apply signed telemetry policies
+	// (ADR 0039 section 11). Without it every one is APPLY_FAILED.
+	Telemetry *TelemetryPolicyConfig
+
 	// touchInterval overrides sessionLivenessTouchInterval if positive
 	// (tests only).
 	touchInterval time.Duration
@@ -62,6 +66,9 @@ type ApplyWorker struct {
 	has        bool
 	trustQueue [][][]byte
 	wake       chan struct{}
+	// pendingTP is the telemetry policy slot (one pending, like bundles).
+	pendingTP []byte
+	hasTP     bool
 
 	reconcileDue     bool
 	reconcileRestart bool
@@ -69,6 +76,9 @@ type ApplyWorker struct {
 	// Worker-goroutine-only reconcile state.
 	driftReasserted        bool
 	reconcileTamperAudited bool
+	// tpExpires is the expiry of the telemetry policy in force (zero for
+	// the built-in default); worker goroutine only after Run starts.
+	tpExpires time.Time
 }
 
 // NewApplyWorker validates cfg and returns a worker. Call Run to start it.
@@ -82,7 +92,11 @@ func NewApplyWorker(cfg ApplyWorkerConfig) (*ApplyWorker, error) {
 	case cfg.HealthWindow <= 0:
 		return nil, fmt.Errorf("agent: NewApplyWorker: HealthWindow must be positive")
 	}
-	return &ApplyWorker{cfg: cfg, wake: make(chan struct{}, 1)}, nil
+	w := &ApplyWorker{cfg: cfg, wake: make(chan struct{}, 1)}
+	if cfg.Telemetry != nil && cfg.Telemetry.Current != nil {
+		w.tpExpires = cfg.Telemetry.Current.Expires
+	}
+	return w, nil
 }
 
 // SubmitBundle places envelope in the pending slot and returns at once
@@ -152,7 +166,8 @@ func (w *ApplyWorker) Run(ctx context.Context) {
 }
 
 // drainJobs runs queued jobs until none are left: every queued trust
-// update first (in arrival order), then the pending bundle, then a
+// update first (in arrival order), then the pending bundle, then the
+// pending telemetry policy (after the apply in progress, ADR 0036), then a
 // requested reconcile cycle, so a bundle
 // is always verified against the newest adopted root and a root never
 // changes during a bundle's verification or apply (C2).
@@ -164,6 +179,10 @@ func (w *ApplyWorker) drainJobs(ctx context.Context) {
 		}
 		if env, ok := w.takePending(); ok {
 			w.runJob(ctx, func(jctx context.Context) { w.processBundle(jctx, env) })
+			continue
+		}
+		if env, ok := w.takeTelemetryPolicy(); ok {
+			w.runJob(ctx, func(context.Context) { w.processTelemetryPolicy(env) })
 			continue
 		}
 		due, restarted := w.takeReconcile()

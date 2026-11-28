@@ -152,6 +152,9 @@ type pipelineOpts struct {
 	block          bool
 	smState        agent.State
 	failCommit     bool
+	// tpSink, if set, enables telemetry policies (ADR 0039 section 11).
+	tpSink    agent.TelemetryPolicySink
+	tpCurrent *verify.TelemetryPolicy
 }
 
 func newPipeline(t *testing.T, o pipelineOpts) *pipeline {
@@ -209,7 +212,7 @@ func newPipeline(t *testing.T, o pipelineOpts) *pipeline {
 			Digest: func(context.Context) ([]byte, error) { return []byte{0xd1}, nil },
 		},
 		SM: sm, Link: link, Outbox: outbox, Alerter: alerter, Auditor: auditor, Liveness: liveness,
-		Clock: clock, HealthWindow: 60 * time.Second,
+		Clock: clock, HealthWindow: 60 * time.Second, Telemetry: telemetryConfig(st, o),
 	})
 	if err != nil {
 		t.Fatalf("NewApplyWorker: %v", err)
@@ -787,4 +790,11 @@ func TestReconcile_ErrorAndTamperedStore(t *testing.T) {
 	if p.reconcileCalls() != before {
 		t.Fatal("reconcile ran against a TAMPERED store")
 	}
+}
+
+func telemetryConfig(st *store.Store, o pipelineOpts) *agent.TelemetryPolicyConfig {
+	if o.tpSink == nil {
+		return nil
+	}
+	return &agent.TelemetryPolicyConfig{Store: st, Sink: o.tpSink, Current: o.tpCurrent}
 }

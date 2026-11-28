@@ -390,7 +390,8 @@ func (b *blockingJobs) SubmitBundle([]byte) {
 	}()
 }
 
-func (b *blockingJobs) SubmitTrustUpdate([][]byte) {}
+func (b *blockingJobs) SubmitTrustUpdate([][]byte)   {}
+func (b *blockingJobs) SubmitTelemetryPolicy([]byte) {}
 
 func countHeartbeats(msgs []*controlv1.AgentMessage) int {
 	n := 0
@@ -601,12 +602,14 @@ func TestControlLoop_BundleGoesToJobSink(t *testing.T) {
 }
 
 type recordingSink struct {
-	got   []byte
-	roots [][]byte
+	got       []byte
+	roots     [][]byte
+	telemetry []byte
 }
 
 func (r *recordingSink) SubmitBundle(env []byte)          { r.got = env }
 func (r *recordingSink) SubmitTrustUpdate(roots [][]byte) { r.roots = roots }
+func (r *recordingSink) SubmitTelemetryPolicy(env []byte) { r.telemetry = env }
 
 // gatedConnector returns streams[0] at once and each later stream only
 // after gate is closed.
@@ -848,5 +851,69 @@ func TestEnvCollectionConnected(t *testing.T) {
 	EnvCollectionConnected(alerter, "on", nil)()
 	if m := o.Peek(); o.Len() != 1 || m.GetAlert().GetKind() != controlv1.Alert_TETRAGON_ENV_COLLECTION {
 		t.Fatalf("queued %v, want one TETRAGON_ENV_COLLECTION alert", m)
+	}
+}
+
+func TestControlLoop_TelemetryPolicyGoesToJobSink(t *testing.T) {
+	cl, _, _, _ := newSessionTestFixtures(t)
+	sink := &recordingSink{}
+	cl.Jobs = sink
+	out := NewOutboundSeqAfterHello()
+	tracker := &SeqTracker{seen: true, last: 1}
+	msg := &controlv1.ControllerMessage{Seq: 2, Body: &controlv1.ControllerMessage_TelemetryPolicy{TelemetryPolicy: &controlv1.TelemetryPolicy{Envelope: []byte("tp")}}}
+	oc, err := cl.HandleControllerMessage(context.Background(), tracker, out, msg)
+	if err != nil || oc.Reply != nil || oc.Close || string(sink.telemetry) != "tp" {
+		t.Fatalf("outcome = %+v, %v; sink %q", oc, err, sink.telemetry)
+	}
+	cl.Jobs = nil
+	msg.Seq = 3
+	oc, _ = cl.HandleControllerMessage(context.Background(), tracker, out, msg)
+	if r := oc.Reply.GetTelemetryPolicyResult(); r == nil || r.GetStatus() != controlv1.ApplyResult_APPLY_FAILED || len(r.GetPolicyDigest()) != 32 {
+		t.Fatalf("nil Jobs reply = %v", oc.Reply)
+	}
+}
+
+// An unset status never leaves the agent; a TelemetryPolicyResult shares
+// the results class in the outbox.
+func TestTelemetryPolicyMessage_UnsetStatusAndOutboxClass(t *testing.T) {
+	m := telemetryPolicyMessage(&controlv1.TelemetryPolicyResult{Detail: "x"})
+	if r := m.GetTelemetryPolicyResult(); r.GetStatus() != controlv1.ApplyResult_APPLY_FAILED || !strings.Contains(r.GetDetail(), "not set") {
+		t.Fatalf("unset status sent as %v", r)
+	}
+	if !isApplyResult(m) {
+		t.Fatal("a TelemetryPolicyResult is not in the results class")
+	}
+	aud := &FakeAuditor{}
+	o, _ := NewOutbox(aud)
+	for i := 0; i <= limits.MaxOutboxApplyResults; i++ {
+		o.Push(telemetryPolicyMessage(&controlv1.TelemetryPolicyResult{Status: controlv1.ApplyResult_APPLIED, Epoch: uint64(i)}))
+	}
+	found := false
+	for _, e := range aud.Events {
+		found = found || (e.Step == "outbox_apply_result_dropped" && strings.Contains(e.Detail, "telemetry policy"))
+	}
+	if !found {
+		t.Fatal("dropped TelemetryPolicyResult not audited")
+	}
+}
+
+func TestApplyWorker_TelemetryPolicyExpiryAlert(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	outbox, _ := NewOutbox(&FakeAuditor{})
+	alerter, _ := NewAlerter(outbox, &FakeAuditor{}, func() time.Time { return now })
+	w := &ApplyWorker{cfg: ApplyWorkerConfig{Alerter: alerter}}
+	w.checkTelemetryPolicyExpiry(now) // built-in default: nothing
+	if outbox.Peek() != nil {
+		t.Fatal("alert for the built-in default")
+	}
+	w.tpExpires = now.Add(time.Minute)
+	w.checkTelemetryPolicyExpiry(now)
+	if outbox.Peek() != nil {
+		t.Fatal("alert before expiry")
+	}
+	w.tpExpires = now.Add(-time.Minute)
+	w.checkTelemetryPolicyExpiry(now)
+	if a := outbox.Peek().GetAlert(); a == nil || a.GetKind() != controlv1.Alert_TELEMETRY_POLICY_EXPIRED {
+		t.Fatalf("alert = %v", outbox.Peek())
 	}
 }

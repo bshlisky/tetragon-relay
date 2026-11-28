@@ -70,6 +70,7 @@ func (w *ApplyWorker) processReconcile(ctx context.Context, restarted bool) {
 	if restarted {
 		w.driftReasserted = false
 	}
+	w.checkTelemetryPolicyExpiry(w.cfg.Clock())
 	report, err := d.Reconciler.Reconcile(ctx, false)
 	if err != nil {
 		w.cfg.Auditor.Record(AuditEvent{Step: "reconcile_failed", Err: err})
