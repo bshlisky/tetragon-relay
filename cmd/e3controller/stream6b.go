@@ -52,6 +52,9 @@ func logAgentMessage(conn int64, m *controlv1.AgentMessage) {
 	case *controlv1.AgentMessage_ApplyResult:
 		r := b.ApplyResult
 		fmt.Printf("e3controller: [%s] conn #%d seq=%d ApplyResult status=%s epoch=%d bundle_digest=%x loaded_digest_after=%x detail=%q\n", stamp(), conn, m.GetSeq(), r.GetStatus(), r.GetEpoch(), r.GetBundleDigest(), r.GetLoadedDigestAfter(), r.GetDetail())
+	case *controlv1.AgentMessage_TelemetryPolicyResult:
+		r := b.TelemetryPolicyResult
+		fmt.Printf("e3controller: [%s] conn #%d seq=%d TelemetryPolicyResult status=%s epoch=%d policy_digest=%x detail=%q\n", stamp(), conn, m.GetSeq(), r.GetStatus(), r.GetEpoch(), r.GetPolicyDigest(), r.GetDetail())
 	case *controlv1.AgentMessage_Alert:
 		fmt.Printf("e3controller: [%s] conn #%d seq=%d Alert kind=%s detail=%q\n", stamp(), conn, m.GetSeq(), b.Alert.GetKind(), b.Alert.GetDetail())
 	case *controlv1.AgentMessage_StateReport:
@@ -219,6 +222,11 @@ func runBundles(ctx context.Context, cfg config, n int64, stream testcontroller.
 		}
 		fmt.Printf("e3controller: bundle %d OK: %s (%d heartbeats while waiting)\n", i+1, res.GetStatus(), heartbeats)
 	}
+	for i, path := range cfg.telemetryPolicies {
+		if err := sendTelemetryPolicy(ctx, cfg, n, stream, seq, msgs, errs, i, path); err != nil {
+			return err
+		}
+	}
 	if cfg.maxHeartbeatGap > 0 {
 		fmt.Printf("e3controller: heartbeat gaps OK: %d heartbeats, worst gap %s <= %s\n", hb.count, hb.worst.Round(time.Millisecond), cfg.maxHeartbeatGap)
 	}
@@ -302,4 +310,40 @@ func statusExpected(got, want string) bool {
 		}
 	}
 	return false
+}
+
+// sendTelemetryPolicy sends one --telemetry-policy and waits for the
+// TelemetryPolicyResult with its digest (step 7b Part S, T-S7).
+func sendTelemetryPolicy(ctx context.Context, cfg config, n int64, stream testcontroller.ScriptStream, seq *testcontroller.NextSeq, msgs <-chan *controlv1.AgentMessage, errs <-chan error, i int, path string) error {
+	env, err := os.ReadFile(path) //nolint:gosec // G304: operator-supplied flag for this CI tool
+	if err != nil {
+		return err
+	}
+	want := sha256.Sum256(env)
+	if err := stream.Send(&controlv1.ControllerMessage{Seq: seq.Next(), Body: &controlv1.ControllerMessage_TelemetryPolicy{TelemetryPolicy: &controlv1.TelemetryPolicy{Envelope: env}}}); err != nil {
+		return fmt.Errorf("send telemetry policy %s: %w", path, err)
+	}
+	fmt.Printf("e3controller: [%s] sent telemetry policy %d (%s, digest %x)\n", stamp(), i+1, path, want)
+	deadline := time.After(cfg.applyTimeout)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-errs:
+			return fmt.Errorf("stream ended waiting for telemetry policy %d's result: %w", i+1, err)
+		case <-deadline:
+			return fmt.Errorf("no TelemetryPolicyResult for telemetry policy %d within %s", i+1, cfg.applyTimeout)
+		case m := <-msgs:
+			logAgentMessage(n, m)
+			r := m.GetTelemetryPolicyResult()
+			if r == nil || !bytes.Equal(r.GetPolicyDigest(), want[:]) {
+				continue
+			}
+			if got := r.GetStatus().String(); !statusExpected(got, cfg.expectTelemetry[i]) {
+				return fmt.Errorf("telemetry policy %d: status %s, want %s (detail %q)", i+1, got, cfg.expectTelemetry[i], r.GetDetail())
+			}
+			fmt.Printf("e3controller: telemetry policy %d OK: %s\n", i+1, r.GetStatus())
+			return nil
+		}
+	}
 }

@@ -27,6 +27,7 @@ package chainverify
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/bshlisky/tetragon-relay/internal/telemetry/batch"
@@ -88,6 +89,10 @@ type ChainSummary struct {
 	UnsignalledAtLeast uint64
 	// ResetReason is the seq-1 chain_reset's reason, if received.
 	ResetReason string
+	// TelemetryPolicyEpochs is how many received batches were built
+	// under each telemetry_policy_epoch (0: the agent's built-in default;
+	// step 7b S4).
+	TelemetryPolicyEpochs map[uint64]int
 }
 
 // Input is one batch exactly as received.
@@ -137,6 +142,9 @@ type chain struct {
 	rateLimited uint64
 	unsignalled uint64 // estimated (lower bound), F2
 	resetReason string
+	// policyEpochs counts received batches per telemetry_policy_epoch
+	// (step 7b S4).
+	policyEpochs map[uint64]int
 }
 
 // Verifier is the incremental form. The zero value is not usable; use
@@ -185,6 +193,13 @@ func Verify(expectedHost string, inputs []Input) Report {
 	r.Findings = append(r.Findings, v.Gaps()...)
 	r.Chains = v.Chains()
 	return r
+}
+
+func (c *chain) countPolicyEpoch(e uint64) {
+	if c.policyEpochs == nil {
+		c.policyEpochs = map[uint64]int{}
+	}
+	c.policyEpochs[e]++
 }
 
 func (v *Verifier) chain(id batch.ChainID) *chain {
@@ -328,12 +343,14 @@ func (v *Verifier) receive(idx int, c *chain, b batch.Batch) []Finding {
 		}
 		e.received, e.prev = true, h.PrevHash
 		c.received++
+		c.countPolicyEpoch(h.TelemetryPolicyEpoch)
 	} else {
 		if h.Seq < c.maxSeq {
 			out = append(out, mk(ChainReorder, "seq %d first seen after seq %d", h.Seq, c.maxSeq))
 		}
 		c.entries[h.Seq] = &entry{hash: b.Hash, prev: h.PrevHash, received: true}
 		c.received++
+		c.countPolicyEpoch(h.TelemetryPolicyEpoch)
 		v.entries++
 		if h.Seq > c.maxSeq {
 			c.maxSeq = h.Seq
@@ -402,6 +419,7 @@ func (v *Verifier) Chains() []ChainSummary {
 		out = append(out, ChainSummary{
 			ChainID: id.String(), HostUUID: c.host, BootID: c.boot, Contiguous: c.contiguous,
 			MaxSeq: c.maxSeq, Received: c.received, Declared: c.declared, RateLimited: c.rateLimited, UnsignalledAtLeast: c.unsignalled, ResetReason: c.resetReason,
+			TelemetryPolicyEpochs: maps.Clone(c.policyEpochs),
 		})
 	}
 	return out

@@ -69,6 +69,9 @@ type config struct {
 	expectAlert              string
 	alertTimeout             time.Duration
 	expectEpochs             listFlag
+	// step 7b Part S (T-S7): telemetry policies sent after the bundles.
+	telemetryPolicies listFlag
+	expectTelemetry   listFlag
 
 	// step 7b D0 (P5-CONTROL-UNDER-LOAD)
 	bundleDelay     time.Duration
@@ -97,6 +100,8 @@ func parseFlags(args []string) (config, error) {
 	fs.DurationVar(&c.alertTimeout, "alert-timeout", 150*time.Second, "bundles mode: how long to wait for --expect-alert")
 	fs.DurationVar(&c.bundleDelay, "bundle-delay", 0, "bundles mode: wait this long after the connection before sending the first bundle (heartbeats are watched meanwhile)")
 	fs.DurationVar(&c.maxHeartbeatGap, "max-heartbeat-gap", 0, "bundles mode: FAIL if two heartbeats (or the connection and the first heartbeat) are ever further apart than this, up to the last ApplyResult; 0 disables")
+	fs.Var(&c.telemetryPolicies, "telemetry-policy", "bundles mode: signed telemetry policy envelope file, sent after the bundles (repeatable, in order)")
+	fs.Var(&c.expectTelemetry, "expect-telemetry", "bundles mode: expected TelemetryPolicyResult status for the matching --telemetry-policy (repeatable)")
 	fs.Var(&c.expectEpochs, "expect-epoch", "state mode: scope=N the StateReport must carry (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -111,6 +116,9 @@ func parseFlags(args []string) (config, error) {
 	case "bundles", "tampered":
 		if len(c.bundles) != len(c.expects) {
 			return config{}, fmt.Errorf("%s mode: %d --bundle but %d --expect", c.mode, len(c.bundles), len(c.expects))
+		}
+		if len(c.telemetryPolicies) != len(c.expectTelemetry) {
+			return config{}, fmt.Errorf("%s mode: %d --telemetry-policy but %d --expect-telemetry", c.mode, len(c.telemetryPolicies), len(c.expectTelemetry))
 		}
 	default:
 		return config{}, fmt.Errorf("--mode must be steady, revoke, bundles, state or tampered, got %q", c.mode)

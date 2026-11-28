@@ -18,10 +18,13 @@ type Chain struct {
 	ID   batch.ChainID
 	Boot string
 	// V is the header version of the batches built next (0: current).
-	V    int
-	seq  uint64
-	prev batch.Hash
-	ts   int64
+	V int
+	// PolicyEpoch is the telemetry_policy_epoch of the batches built next
+	// (v2 headers only).
+	PolicyEpoch uint64
+	seq         uint64
+	prev        batch.Hash
+	ts          int64
 }
 
 // NewChain starts a chain with the given id byte and boot ID.
@@ -56,6 +59,9 @@ func (c *Chain) nextEnc(kind, class string, count uint64, payload []byte, enc st
 		HostUUID: Host, BootID: c.Boot, ChainID: c.ID, Seq: c.seq, PrevHash: c.prev,
 		Kind: kind, Class: class, Count: count, FirstTS: c.ts, LastTS: c.ts + 10,
 		AgentVersion: "test", Epochs: map[string]uint64{"prod": 1}, Enc: enc, PayloadSHA256: sha256.Sum256(payload),
+	}
+	if c.V != batch.VersionV1 {
+		h.TelemetryPolicyEpoch = c.PolicyEpoch
 	}
 	raw, err := h.Marshal()
 	if err != nil {

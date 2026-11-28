@@ -263,3 +263,19 @@ func TestVerify_CompressedAndV1Batches(t *testing.T) {
 		t.Fatal("a compressed chain_reset marshaled")
 	}
 }
+
+// Step 7b S4: the verifier reports how many batches each telemetry policy
+// epoch built.
+func TestVerify_ReportsTelemetryPolicyEpochs(t *testing.T) {
+	c, bs := validChain(7, "boot-a", 3)
+	c.PolicyEpoch = 4
+	bs = append(bs, c.Events(batch.ClassSecurity, 1), c.Events(batch.ClassNonSecurity, 2))
+	r := Verify(bt.Host, in(bs...))
+	if !r.Clean() || len(r.Chains) != 1 {
+		t.Fatalf("findings %s", kinds(r.Findings))
+	}
+	got := r.Chains[0].TelemetryPolicyEpochs
+	if len(got) != 2 || got[0] != 3 || got[4] != 2 {
+		t.Fatalf("epochs = %v, want map[0:3 4:2]", got)
+	}
+}
