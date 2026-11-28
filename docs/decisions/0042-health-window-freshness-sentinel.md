@@ -152,4 +152,17 @@ into "seen".
   - `TestApplyWorker_RolledBackUnverifiable`.
 - Integration (real v1.8.0): `TestIntegration_SentinelArrives`, plus every existing apply
   and agent integration test, now passing only through real sentinels.
-- E3 P5: see the step 7b report, session 4.
+- **E3, healthy.** With no flood, windows passed in 61.25 s with sentinel latencies of
+  0–1 ms. S12's admin-path kill rolled back after 36 s.
+- **E3 P5 at saturation** (runs 46149776060 and 46149882064; relayd at its quota,
+  `nr_throttled` +5,000–5,364 per window):
+  - the monitor bundle and the enforce bundle **both ended `ROLLED_BACK_UNVERIFIABLE`**
+    after 600 s, with `Alert{HEALTH_UNVERIFIABLE}`;
+  - in each window, 285–286 of 300 sentinels arrived, every one about 28.6–30.0 s late;
+    the clean span restarted 150 times;
+  - **neither was `APPLIED`**. Session 3 committed the same enforce bundle as `APPLIED`
+    three runs out of three.
+  - Why the path is 30 s behind: ADR 0041 section 9, F0.2 (Tetragon's own, inferred).
+- **Liveness.** The first P5 run with the sentinel (46144734386) showed that the apply
+  worker's liveness bound had to cover the extension. It is now
+  `max(HealthWindow, MaxApplyHealthWindow) + 120 s`.

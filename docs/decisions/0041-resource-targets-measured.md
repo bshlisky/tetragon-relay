@@ -325,6 +325,37 @@ P4-TUNING print `cpu_per_delivered`.
   - grpc's defaults apply: a 32 KiB read buffer, and a 64 KiB window grown by BDP
     estimation.
 
+**F0.2 (step-07b-decisions-3.md): shed the telemetry stream during a health window?
+No.**
+
+- **The data.** Every health window records its sentinel latencies, relayd's own cgroup
+  throttling and the window stream's receive rate (`health_window_stats`, ADR 0042). P5
+  at saturation gave four windows, in runs 46149776060 and 46149882064.
+- **What it shows.**
+  - Sentinels arrived (285–286 of 300), but a steady **28.6–30.0 s** late (p50 = p90 to
+    within 1 ms).
+  - relayd was at its quota (about 23.5 % of a core, `nr_throttled` +5,000–5,364 per
+    window).
+  - The window stream itself carried about 0.5 messages/s.
+- **Why relayd's quota isn't the cause.** CFS throttling at `CPUQuota=25%` delays a
+  runnable reader by at most one 100 ms period. A low-rate stream can't sit 30 s
+  behind because of it.
+- **Healthy windows.** With no flood, the same windows took 61.25 s with sentinel
+  latencies of 0–1 ms.
+- **So the lateness is Tetragon's own,** and the decision is the one the architect named
+  for that case:
+  - no shedding (a `deny_list` on relayd's telemetry stream would not change it);
+  - F0.1's extend-then-roll-back is the answer;
+  - both P5 bundles end `ROLLED_BACK_UNVERIFIABLE`.
+- **Inferred, not proven.** The constant ~30 s equals v1.8.0's event-cache defaults
+  (`--event-cache-retries 15` × `--event-cache-retry-delay 2`, from `--help`). Under the
+  flood, Tetragon's kprobe events also reached telemetry with an empty
+  `process.binary`. Both fit Tetragon holding events whose process it can't find in
+  its process cache, then emitting them without process information. If that is right,
+  an admin-path kill event that does arrive may carry no binary, and the admin-path
+  rule can't attribute it. The sentinel makes such a window unverifiable rather than
+  healthy. Step 8 question.
+
 **E2: RSS.** The target is < 96 MiB at the admission budget. P4-RSS fails at ≥ 96 MiB,
 warns at ≥ 64 MiB, and prints its peak on every run (`P4-RSS peak VmRSS=...`).
 `MemoryMax=256M` stays the hard bound. `GOMEMLIMIT` is not set: it would trade memory for

@@ -1036,6 +1036,344 @@ e3controller: FAIL: bundle 2: ApplyResult status APPLIED, want ROLLED_BACK (deta
 telemetry during P5: 133,039 ProcessExec, 165,043 ProcessExit, 0 ProcessKprobe
 ```
 
+# Session 4: docs/reviews/step-07b-decisions-3.md
+
+Base: `d9681e8`. Decisions: `docs/reviews/step-07b-decisions-3.md` (committed verbatim in
+`c381329`). Date: 2026-11-28.
+
+## S4.1 Summary
+
+**Boundary:** items 1–4, 6 and 8 are done, and item 7 apart from the ADR
+status changes. **On `06249f9` (run 46163015520) ci, bench, integration, e3 and the new
+tetragon-memory job are all green, with S1–S13, T-S1–T-S5, P4-RSS and
+P5-CONTROL-UNDER-LOAD passing.** Item 5 (Part S, E1.4, T-S7) is not started (S4.6.1).
+
+- **F0 is built, and P5 shows it works.** The health window now fails closed when its
+  observation path is unverifiable (ADR 0042).
+  - **The sentinel.** A `relay-sentinel-<8 hex>` kprobe on `security_file_open`:
+    - `matchBinaries` = relayd's own executable, and a path prefix of
+      `/var/lib/tetragon-relay/sentinel/`;
+    - Post only;
+    - relay-managed, but outside LKG, `tp.d` and `loaded_digest`.
+  - **The window.** relayd fires a sentinel every 2 s, and each must arrive within 3 s.
+    The window passes only once the sentinel fired at or after the nominal end has
+    arrived, plus 1 s.
+  - **Late or missing sentinels** restart the clean span, extending the window up to
+    600 s. Then the bundle is rolled back as `ROLLED_BACK_UNVERIFIABLE`, with
+    `Alert{HEALTH_UNVERIFIABLE}` carrying the latencies.
+  - **Verified on the real v1.8.0** (`TestIntegration_SentinelArrives`):
+    - the policy is ENABLED;
+    - the event arrives with action POST and the nonce;
+    - an open by `/usr/bin/cat` is not reported;
+    - latency is 0.4–0.7 ms on an idle runner.
+  - **P5 at saturation, two runs** (46149776060, 46149882064):
+    - **the monitor and the enforce bundle both ended `ROLLED_BACK_UNVERIFIABLE`; never
+      `APPLIED`**;
+    - sentinels arrived (285–286 of 300 per window) but a steady 28.6–30.0 s late, with
+      relayd at its quota.
+  - **Healthy windows pass** in 61.25 s with 0–1 ms sentinel latency, and S12's
+    admin-path rollback still takes 36 s.
+  - **The unit-level mutation test:** a stub stream that delivers nothing never passes
+    (`TestRunHealthWindow_StubStreamDeliversNothing_NeverPasses`).
+- **F0.2: no shedding.** The lateness is Tetragon's, not relayd's quota: a 0.5 msg/s
+  stream 30 s behind can't be CFS throttling. Recorded in ADR 0041 section 9. The
+  constant ~30 s matches v1.8.0's event-cache defaults (15 retries × 2 s). Under the
+  flood, kprobe events reached telemetry with an empty `process.binary`. This is
+  inferred, not proven; it is S4.9 Q1.
+- **F3:** the chunked handoff stays, and the gRPC buffer settings are removed. Its new
+  shutdown-drain test found a real gap: events queued in the handoff at shutdown were
+  dropped undeclared. Fixed.
+- **F4:** relay-probe reports Tetragon's environment collection (flag > env > files),
+  `Hello.tetragon_env_collection`, and `Alert{TETRAGON_ENV_COLLECTION}` once per
+  connection. e3's T-S1 sees "on" (from the flag) and the alert.
+- **F2:** exec/exit pairing before admission; `dropped{reason: tetragon_unsignalled,
+  estimated: true}` every 60 s; `Alert{TELEMETRY_LOSS}` above 1 %. The contract says it
+  is a lower bound.
+  - E3's first data exposed false losses ("1 of 10" while idle).
+  - `TestIntegration_ForkOnlyChildExits` measured why on the real v1.8.0: a child that
+    forks and never execs exits with its own new `exec_id`, no exec is ever sent for it,
+    and the exit carries its parent's binary.
+  - An unpaired exit now counts only if its binary and its parent's are both known and
+    differ, and the test asserts that rule counts none of them.
+  - My first fix (`060fd65`, exits never remove their exec) rested on a wrong guess.
+    It stays, because it is harmless and still needed for duplicate exits, but it was
+    not the cure.
+- **F2's metrics question:** v1.8.0's `--help` documents `--metrics-server` only as an
+  address (e.g. `:2112`), with no unix-socket form; I did not test whether a
+  `unix://` value is accepted. Reaching it would need the unit's
+  `IPAddressDeny=any` widened, which needs the design the architect named. The unit is
+  unchanged.
+- **F1 (report only, its own CI job)**, on a fresh Tetragon, about 7.5k execs/s for
+  180 s:
+  - RSS rises 1.1–1.5 GB in 60–70 s and then plateaus, with a slow or a P5-shaped
+    client;
+  - **with `--enable-process-environment-variables` it reached 5.06 GB and was still
+    growing**;
+  - none of the six queue/cache size flags at default/16 bounded memory;
+  - the canary kill worked in every round. S4.13 has the table.
+- **D2 and S6:** `Heartbeat.telemetry_events_per_s`, the spool-sizing formula,
+  R7A-2's sentence and R7A-6's proposed defaults (35 s, 24 h) are in the contracts.
+
+| Item | Status | Commits |
+| --- | --- | --- |
+| 1 Progress line for d9681e8 | done | `1f56a24` |
+| 2 F0.1 sentinel, extend then roll back, status, alert, mutation test; F0.3 P5 | done. **P5's enforce case never APPLIED** (two runs) | `28bf0e1`, `9465b92`, `dd0cd89`, `684e7ac`, `61fd880` |
+| 3 F0.2 instrumentation; shed decision | done: **no shed** (ADR 0041 s.9) | `28bf0e1` (stats), docs |
+| 4 F3 | done | `f06af9f` |
+| 5 Part S without `keep_env`, E1.4, T-S7 | **not started** (deviation S4.6.1) | — |
+| 6 F2; F4 host fact and alert | done | `f1724bf`, `060fd65`, `06249f9`; `f82acc0`, `f4aec4b` |
+| 7 D2 contract and heartbeat field; S6; ADRs 0039/0041 Accepted | contract and field done; **ADRs stay Proposed** (S4.6.2) | `e9e498b` |
+| 8 F1 measurement | done (report only) | `c70b33b`, `6be1cbe` |
+
+## S4.2 Files added or changed (since `d9681e8`)
+
+```
+internal/apply/sentinel.go             new: FileSentinel, EnsureSentinel, NewSelfSentinel
+internal/apply/health.go               the fail-closed window; windowStats; no stream deadline
+internal/apply/engine.go, reconcile.go StatusRolledBackUnverifiable; sentinel before any change; reconcile re-asserts it
+internal/agent/applyworker.go          ROLLED_BACK_UNVERIFIABLE + HEALTH_UNVERIFIABLE; job bound covers 600 s
+internal/agent/alerts.go               EnvCollectionConnected (F4)
+internal/agent/controlloop.go          TelemetryRate (D2)
+internal/limits/limits.go              Sentinel*, TelemetryLossInterval; HealthWindowDeadlineTolerance retired
+internal/telemetry/pairing.go          new: exec/exit pairing (F2)
+internal/telemetry/rate.go             new: events/s for the heartbeat (D2)
+internal/telemetry/pipeline.go, spool.go  pairing in ingest; tetragon_unsignalled records; handoff drained at shutdown (F3)
+internal/telemetry/batch, chainverify  the estimated dropped form; UnsignalledAtLeast
+internal/tetra/config.go, dial_linux.go  gRPC buffer settings removed (F3)
+internal/hostprobe/facts.go, capabilities.go  schema 2: tetragon_env_collection (F4)
+cmd/relay-probe/tetragonenv*.go        new: the running Tetragon's flag, env and files (F4)
+cmd/relayd/main.go, cgroupstat.go, telemetry.go, session.go  sentinel, cgroup stats, alerts, Hello field
+api/relay/control/v1/control.proto     ROLLED_BACK_UNVERIFIABLE=15; Alert HEALTH_UNVERIFIABLE=8,
+                                       TETRAGON_ENV_COLLECTION=9, TELEMETRY_LOSS=10;
+                                       Hello.tetragon_env_collection=14; Heartbeat.telemetry_events_per_s=6
+cmd/e3controller, cmd/e3tetra, cmd/e3collector  A|B expectations; add/drain modes; sentinel ignored by check
+scripts/e3-run.sh                      P5 per F0.3; F4 checks in T-S1; loaded_names ignores the sentinel
+scripts/f1-tetragon-memory.sh, .github/workflows/ci.yml  F1 job; e3 timeout 90 min
+docs/decisions/0042-…                  new (Proposed); 0041 s.9 F3, F0.2; contracts
+```
+
+## S4.3 Command output
+
+Local, before each push: `go vet`, `go test -race ./...`, GOOS=linux golangci-lint (plain,
+testca, e3, integration tags), `make coverage coverage90 vuln modverify vendor-check
+verify-crd verify-tetragon-api verify-no-test-symbols fuzz-short proto breaking`: all ok
+(darwin `make lint` reports pre-existing linux-only "unused" findings in internal/tetra).
+Coverage: apply 93.0 %, agent 94.4 %, telemetry 91.3 %, hostprobe 91.4 % (darwin; CI
+measures linux).
+
+Bench (run 46149776060): `GATE: worst HEAD run = 9066 cpu-ns/event; median f80fcf4 = 9654;
+limit 12068 (x1.25) GATE PASS`. Locally F2 costs about 4 % per event (11.7k vs 11.1k).
+
+Sentinel on the real v1.8.0 (run 46141649723, integration):
+
+```
+SENTINEL policy=relay-sentinel-3d78c92d state=TP_STATE_ENABLED sensors=[generic_kprobe]
+SENTINEL event policy=relay-sentinel-3d78c92d fn=security_file_open binary=/tmp/apply.itest action=KPROBE_ACTION_POST args=1 nonce_ok=true
+SENTINEL latencies on an idle runner: [398.147µs 740.142µs 670.174µs 549.489µs 604.686µs]
+```
+
+P5 (run 46149776060):
+
+```
+P5 generated=10321678 (8383/s) received=2464899 (2002/s) wall=1231.2s relayd_cpu=290.08s (23.56% of one core) nr_throttled=+10974
+e3controller: bundle 1 OK: ROLLED_BACK_UNVERIFIABLE (40 heartbeats while waiting)
+e3controller: bundle 2 OK: ROLLED_BACK_UNVERIFIABLE (40 heartbeats while waiting)
+health_window_stats passed=false reason=health_unverifiable nominal=1m0s elapsed=10m0.018s sentinels fired=300 arrived=285 late=299
+  fire_errors=0 restarts=150 max_latency_ms=30002 p50_ms=30000 p90_ms=30001 received=285 rate=0/s relayd_cpu=23.6% nr_throttled=+5364
+health_window_stats passed=false reason=health_unverifiable nominal=1m0s elapsed=10m0.015s sentinels fired=300 arrived=286 late=299
+  fire_errors=0 restarts=150 max_latency_ms=29815 p50_ms=29800 p90_ms=29801 received=299 rate=0/s relayd_cpu=23.5% nr_throttled=+5341
+P5 tetragon before: VmRSS=1766392 KiB notify_overflowed 104268; after: VmRSS=6003224 KiB notify_overflowed 104268
+```
+
+Healthy windows (run 46149882064): `passed=true nominal=1m0s elapsed=1m1.251s sentinels
+fired=31 arrived=31 late=0 max_latency_ms=0`; S12: `passed=false
+reason=admin_path_enforcement_event elapsed=36.021s sentinels fired=19 arrived=19 late=0`.
+
+## S4.4 Mapping: item → functions → tests
+
+| Item | Functions | Tests |
+| --- | --- | --- |
+| F0.1 | `runHealthWindow`, `windowStats.Summary`, `FileSentinel`, `EnsureSentinel`, `Engine.Apply`, `Reconcile` | `TestRunHealthWindow_*` (19), `TestFileSentinel_*`, `TestEnsureSentinel*`, `TestApply_StalledPath_RolledBackUnverifiable`, `TestApply_NoSentinel_ApplyFailedNothingLoaded`, `TestReconcile_ReassertsSentinel`, `TestApplyWorker_RolledBackUnverifiable`, `TestApplyWorker_RunJobLivenessBound`, `TestIntegration_SentinelArrives` |
+| F0.2 | `ownCPUStat`, `HealthWindowConfig.CPUStat` | `TestRunHealthWindow_CPUStatDelta`, `TestCgroupV2Path`, `TestParseCPUStat`, E3 P5 |
+| F0.3 | `scenario_p5`, `statusExpected` | E3 P5 |
+| F3 | `Pipeline.build` (drain), `dialOptions` | `TestHandoff_PartialChunk`, `TestPipeline_ShutdownDrainsQueuedEvents`, `TestDialOptions_NoBufferTuning` |
+| F2 | `execPairing`, `peekProcess`, `Spool.AppendUnsignalled`, `Dropped` | `TestPeekProcess`, `TestExecPairing*`, `TestPipeline_DeclaresUnsignalledLoss`, `TestDropped_TetragonUnsignalled`, `TestIntegration_ForkOnlyChildExits` (asserts the rule) |
+| F4 | `decideEnvCollection`, `readTetragonEnvCollection`, `Capabilities.TetragonEnvCollection`, `EnvCollectionConnected` | `TestDecideEnvCollection`, `TestReadTetragonEnvCollection_FindsProcessByExe`, `TestCapabilities_TetragonEnvCollection`, `TestEnvCollectionConnected`, E3 T-S1 |
+| D2 | `rateMeter`, `Pipeline.EventsPerSecond`, `TelemetryRate` | `TestRateMeter`, `TestBuildHeartbeat_TelemetryRate` |
+| F1 | `scripts/f1-tetragon-memory.sh`, `e3tetra --mode=add/drain` | CI job tetragon-memory |
+
+## S4.5 Invariants and threats addressed
+
+- **Silence is never health.** A window passes only on positive proof of a current
+  path. With no sentinel, the engine loads nothing.
+- **The window can't be shortened from outside.** It sets no deadline on its own
+  stream, so any early close, error or timeout is a failure. R3B-2's tolerance rule is
+  gone because there is no deadline left to race.
+- **Sentinel events can't be forged.** `matchBinaries` limits them to relayd, and each
+  carries a 128-bit nonce. Sentinel-shaped events with an unknown nonce or another
+  policy name prove nothing (`TestRunHealthWindow_ForeignSentinelEventsIgnored`).
+- **The sentinel can't enforce.** It has no `matchActions`, so the default is Post
+  (verified in integration).
+- **Apply's removals and the drift comparison never see it:** its name doesn't match
+  the LKG pattern.
+- **The pairing stays a lower bound.**
+  - Eviction raises the floor, and exits never delete.
+  - Fork-only children (binary equal to the parent's) and events without binaries are
+    never counted.
+  - Pre-stream processes and the 2 s grace are excluded.
+  - relayd's own rate-limited execs are recorded before admission.
+- **F4 errs toward "on".** An unparsable value, or any configuration file enabling
+  collection, reports "on".
+
+## S4.6 Deviations
+
+1. **Part S (item 5) is not started**, while items 6–8 are done.
+   - Part S is the whole signed telemetry-policy path:
+     - verify reuse and the guardrails;
+     - a new `ControllerMessage` type (a oneof that is closed by design);
+     - a store schema bump and the header epoch;
+     - fuzzing and T-S7.
+   - It doesn't fit beside F0's iteration without being split across sessions in an
+     unfinished state. Items 6–8 were small and independent.
+   - Part S is the first item for session 5.
+2. **ADRs 0039 and 0041 stay Proposed.** 0039's header field `telemetry_policy_epoch`
+   (S4) comes with Part S. ADR 0042 is Proposed with its evidence; acceptance is the
+   architect's.
+3. **The sentinel is loaded once a session can run, not at process start.** An
+   UNENROLLED host never applies a bundle, and S1/S2 require it to change nothing in
+   Tetragon.
+4. **A missing sentinel before an apply is `APPLY_FAILED`, not unverifiable.** It is
+   detected before anything is loaded, so nothing needs rolling back.
+5. **F1 runs as its own CI job** (`tetragon-memory`, in parallel with e3), not inside
+   T-S6, so that e3's timing and P5 stay unaffected. Its slow-client baseline round is
+   T-S6's shape, over 3 minutes.
+6. **e3's job limit is 90 minutes** (from 60): P5's two windows may each take 600 s.
+
+## S4.7 Dependencies added
+
+None.
+
+## S4.8 Known limitations
+
+- Under a sustained flood like P5's, **no bundle can be applied to the host**, monitor
+  or enforce. That is F0.1's accepted consequence. P5's bundles each take 10 minutes to
+  roll back.
+- F2's estimate misses drops while the pairing set is saturated: at 8k execs/s, 64k
+  entries hold about 8 s of history. It also misses drops whose exit also never arrives.
+- e3's Tetragon runs with environment collection on (needed for V2). F1 shows that
+  costs more than 3.5 GB under a flood, so e3's Tetragon numbers are not production's.
+
+## S4.9 Open questions for the architect
+
+**Q1. Under the flood, Tetragon's events are about 30 s late and may lack process
+information.**
+
+- Every sentinel was 28.6–30.0 s late, and kprobe events reached telemetry with
+  `binary=""`.
+- 30 s is `--event-cache-retries 15` × `--event-cache-retry-delay 2`. The likely reading:
+  Tetragon held events whose process wasn't in its process cache, then sent them
+  without it.
+- If so, an admin-path kill event that does arrive can't be attributed by binary.
+  `processTreeHitsAdminPath` sees "", so only the sentinel stops that window from
+  passing.
+- Should the window also treat a security event of its own policy with `flags`
+  containing `unknown`, or an empty binary, as unverifiable?
+- Should step 8 pin the event-cache or process-cache flags? F1 shows that
+  `--process-cache-size` at default/16 doesn't bound RSS. A *larger* cache, against the
+  eviction, wasn't measured.
+
+**Q2. F1: should production ship `--enable-process-environment-variables` off?** It
+already does (F4). F1 adds that it is also the dominant memory factor (5.06 GB against
+1.2–1.5 GB). No size flag bounded RSS, so `MemoryHigh` on `tetragon.service` is the
+remaining lever. What value?
+
+**Q3. P5's runtime.** P5 now takes about 21 minutes (two 600 s windows). Keep the
+monitor case, or drop it to one bundle once ADR 0042 is accepted?
+
+## S4.10 Self-review: where a reviewer is most likely to find a bug
+
+1. `verdict` returns true at the first on-time sentinel fired at or after `cleanStart +
+   Window`. A late sentinel restarts the span only if it was fired inside the current
+   span. One fired before a restart and arriving late is ignored, which is intended.
+2. `fire` records the shot before calling `Fire`, so a very fast event can't arrive
+   unknown. On a fire error the shot is removed and the span restarts.
+3. `EnsureSentinel` removes *any* `relay-sentinel-*` in the relay domain that isn't
+   ours. Two relayd binaries on one host would fight over it, but one host runs one
+   relayd.
+4. `peekProcess` takes the last `process` field occurrence. Proto3 would merge two
+   occurrences of an embedded message, so a malformed event could differ. The cost is
+   one miscount.
+5. `decideEnvCollection` treats any enabling file as "on", even one a higher-precedence
+   file would override. That is intentionally conservative.
+
+## S4.11 Profile breakdown
+
+Unchanged, except F2: bench gate worst 9,066 ns per event against 9,654 for f80fcf4
+(run 46149776060); locally +4 % per event.
+
+## S4.12 Compression ratio and spool hours
+
+Unchanged. The contract now carries the sizing formula (telemetry contract 6.1). ADR
+0041's figure at 2k/s is corrected to 1.2–13 h per 2 GiB.
+
+## S4.13 Tetragon's memory under a flood (F1)
+
+Job `tetragon-memory`, run 46149882064. Each round is a fresh Tetragon v1.8.0 under
+about 7.5k execs/s for 180 s. The client reads 2,000 msgs/s unless stated. "Canary" is
+the exit status of an exec that a Sigkill policy kills, 60 s into the flood.
+
+| Round | RSS before | max | end | last 60 s | canary |
+| --- | --- | --- | --- | --- | --- |
+| baseline, slow client (100/s) | 173M | 1423M | 1301M | +3.3 % (plateau) | 137 |
+| baseline | 130M | 1378M | 1172M | −7.8 % (plateau) | 137 |
+| **`--enable-process-environment-variables`** | 177M | **5061M** | **5061M** | **+11.2 % (growing)** | 137 |
+| `--data-cache-size=64` | 176M | 1373M | 1192M | −7.2 % | 137 |
+| `--event-queue-size=625` | 169M | 1379M | 1181M | −6.7 % | 137 |
+| `--export-aggregation-buffer-size=625` | 177M | 1430M | 1346M | +3.5 % | 137 |
+| `--process-cache-size=4096` | 176M | 1437M | 1350M | +5.4 % | 137 |
+| `--rb-queue-size=4095` | 176M | 1536M | 1536M | +21.7 % | 137 |
+| `--retprobes-cache-size=256` | 178M | 1472M | 1472M | +14.8 % | 137 |
+
+The flags were chosen from v1.8.0's `--help`: every `--*-(queue|cache|buffer)-size` flag
+with a numeric default, set to default/16. Run 46144942599 also tried
+`--deleted-pod-cache-size` and two retry/delay flags; none changed the picture.
+`notify_overflowed` grew by about 1.0M per round at 2,000/s, and by 1.38M with the slow
+client: Tetragon drops for slow clients, it doesn't buffer.
+
+## S4.14 E3 evidence
+
+Run 46163015520 (`06249f9`): ci ✓, bench ✓ (`GATE: worst HEAD run = 9519 cpu-ns/event;
+median f80fcf4 = 9798; limit 12248`), integration ✓, tetragon-memory ✓, **e3 ✓**.
+
+- **PASS:** S1–S13, T-S1–T-S5, P4-RSS (peak 61.8 MiB) and P5-CONTROL-UNDER-LOAD. INFO:
+  P4-TUNING and T-S6.
+- **P5:**
+
+```
+P5 generated=12123376 (9855/s) received=2462939 (2002/s) wall=1230.2s relayd_cpu=285.19s (23.18% of one core) nr_throttled=+10398
+P5 admin-path shell exit status: 137 (137 = SIGKILL)
+e3controller: bundle 1 OK: ROLLED_BACK_UNVERIFIABLE (41 heartbeats while waiting)
+e3controller: bundle 2 OK: ROLLED_BACK_UNVERIFIABLE (40 heartbeats while waiting)
+e3controller: heartbeat gaps OK: 82 heartbeats, worst gap 15.003s <= 20s
+health_window_stats passed=false reason=health_unverifiable nominal=1m0s elapsed=10m0.001s sentinels fired=301 arrived=286 late=299 restarts=150 max_latency_ms=28876 p50_ms=28823 relayd_cpu=23.2% nr_throttled=+5116
+health_window_stats passed=false reason=health_unverifiable nominal=1m0s elapsed=10m0.001s sentinels fired=300 arrived=286 late=299 restarts=150 max_latency_ms=29257 p50_ms=29248 relayd_cpu=23.2% nr_throttled=+5054
+P5 tetragon before: VmRSS=839044 KiB ... after: VmRSS=7754220 KiB; notify_overflowed 104303 -> 104303
+```
+
+  The same outcome in four P5 runs (46149776060, 46149882064, 46156202565, 46163015520):
+  both bundles `ROLLED_BACK_UNVERIFIABLE`, sentinels 28.6–30.0 s late, never `APPLIED`.
+- **F4 (T-S1):** `"tetragon_env_collection":"on"`, `"tetragon_env_collection_source":"flag"`,
+  and `Alert kind=TETRAGON_ENV_COLLECTION` once per connection.
+- **F2:**
+  - In the whole e3 job one estimate was declared, `at least 6 exec events ... of 5889`
+    (0.1 %), and no `TELEMETRY_LOSS` alert.
+  - Before the fork-only rule, run 46156202565 declared 15 estimates and alerted at idle.
+  - T-S6's slow client received 11,604 of 120,004. Its exits were dropped along with
+    its execs, so the lower bound stays near zero there: the contract's "lower bound"
+    is meant literally.
+- **Fork exits on the real v1.8.0 (integration):** `FORKEXIT summary: 2 exec, 3 distinct
+  exit exec_ids, 2 exits with no exec on this stream, 0 counted by relayd's rule`.
+
 ## Progress log
 
 One dated line per push: commit, what changed, the CI result observed.
@@ -1069,3 +1407,12 @@ One dated line per push: commit, what changed, the CI result observed.
 - 2026-11-28 `940b9d5` (T-S1 token in a pattern file; P5 Tetragon counters; P4-TUNING first): run 46126491257: ci ✓, bench ✓, integration ✓, e3 ✗: **T-S1 FAIL** (V2's absence checks pass; the positive-control probe hit a deadline race), **P5 FAIL** (same as before: APPLIED, not ROLLED_BACK; Tetragon's drop counters flat, RSS 1.76 → 6.97 GB; 0 kprobe events delivered during the flood). Everything else PASS. P4-TUNING: per-event 4,953 vs chunked 4,812 ns per delivered message in the comparable pair.
 - 2026-11-28 `b4955a0`, `8c8ac74` (env-probe cancel; report; ADR 0041 E1.1/E1.3): run 46131312207: ci ✓, bench ✓, integration ✓, e3 ✗ **only on P5** (third time: APPLIED, not ROLLED_BACK, at 9,746 generated/s, relayd 23.02 %, nr_throttled +1,251; Tetragon 1.05 cores, drop counters flat, RSS 3.20 → 7.02 GB). **T-S1 PASS with V2**: positive control `with_SECRET_TOKEN=1`; the token was absent from the decoded events, collector store, spool and journal. S1–S13, T-S2–T-S5, P4-RSS (61.9 MiB), NO_SIGSYS PASS; P4-TUNING and T-S6 INFO. **Session 3 stops here, for the architect's decision on S3.9 Q1, Q2 and Q4.**
 - 2026-11-28 `d9681e8` (session-3 boundary line): run 46135925813: ci ✓, bench ✓, integration ✓, e3 ✗ **only on P5**, the fourth time (APPLIED, not ROLLED_BACK, at 7,499 generated/s, relayd 23.55 %, nr_throttled +1,335). S1–S13, T-S1–T-S5, P4-RSS PASS; P4-TUNING and T-S6 INFO.
+- 2026-11-28 `c381329`, `1f56a24`, `28bf0e1`, `9465b92` (decisions-3; progress line; F0.1 sentinel window; P5 per F0.3): run 46141649723: ci ✓, bench ✓, integration ✗ (`TestIntegration_RollbackOnAdminPathKill` counted the sentinel as a leftover; `TestIntegration_SentinelArrives` PASS, 0.40–0.74 ms), e3 skipped.
+- 2026-11-28 `f06af9f`, `f82acc0`, `dd0cd89` (F3; F4; that test): run 46143826722: ci ✗ (coverage90: internal/hostprobe 87.3 %).
+- 2026-11-28 `f4aec4b`, `f1724bf` (hostprobe test; F2): run 46144734386: ci ✓, bench ✓, integration ✓, e3 ✗: S1–S3, S5, S6 (`e3tetra --mode=check` saw `relay-sentinel-*`), **P5** (the apply worker's 3-minute liveness bound: systemd's watchdog restarted relayd during the extended window). Everything else PASS.
+- 2026-11-28 `c70b33b` (F1 job): run 46144942599: as above for e3; tetragon-memory ✓ (F1 round 1).
+- 2026-11-28 `e9e498b`, `684e7ac` (D2/S6; liveness bound, sentinel after enrollment): run 46149776060: ci ✓, bench ✓ (9,066 ≤ 12,068 ns), integration ✓, tetragon-memory ✓, e3 ✗ **only on P5**: both bundles `ROLLED_BACK_UNVERIFIABLE` (never APPLIED; sentinels 29.8–30.0 s late), but the harness triggered the admin-path shell before bundle 2 was sent (300 s wait).
+- 2026-11-28 `6be1cbe` (F1 candidates): run 46149882064: same as above; tetragon-memory ✓ (F1 round 2, S4.13).
+- 2026-11-28 `61fd880` (P5 waits 900 s): run 46156202565: **ci ✓, bench ✓, integration ✓, tetragon-memory ✓, e3 ✓: S1–S13, T-S1–T-S5, P4-RSS and P5 PASS** (admin shell 137; both bundles `ROLLED_BACK_UNVERIFIABLE`).
+- 2026-11-28 `060fd65` (F2: exits don't remove execs): run 46156508611: ci ✓, bench ✓, integration ✓ (`TestIntegration_ForkOnlyChildExits`: fork-only children exit with their own exec_id), tetragon-memory ✓, e3 ✓.
+- 2026-11-28 `06249f9` (F2: fork-only exits never counted): run 46163015520: **ci ✓, bench ✓ (9,519 ≤ 12,248 ns), integration ✓ (rule counts 0), tetragon-memory ✓, e3 ✓: S1–S13, T-S1–T-S5, P4-RSS (61.8 MiB) and P5 PASS.** **Session 4 stops here, at a green boundary; Part S (item 5) is next.**
