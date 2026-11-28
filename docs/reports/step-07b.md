@@ -1374,6 +1374,327 @@ P5 tetragon before: VmRSS=839044 KiB ... after: VmRSS=7754220 KiB; notify_overfl
 - **Fork exits on the real v1.8.0 (integration):** `FORKEXIT summary: 2 exec, 3 distinct
   exit exec_ids, 2 exits with no exec on this stream, 0 counted by relayd's rule`.
 
+# Session 5: docs/reviews/step-07b-decisions-4.md
+
+Base: `b3efd3a`. Decisions: `docs/reviews/step-07b-decisions-4.md` (committed verbatim in
+`2c1e95e`). Date: 2026-11-28.
+
+## S5.1 Summary
+
+**Boundary: all five items are done, and ADRs 0039, 0041 and 0042 are Accepted.** On
+`a907d37` (run 46185738077) ci, integration, tetragon-memory and e3 are green. e3 passed
+S1–S13, T-S1–T-S5, **T-S7**, P4-RSS and **P5 (enforce, `ROLLED_BACK`)**. bench failed
+there on a harness bug; it is fixed in `e47a5e3` (run 46191277978: bench ✓). The final
+commit's run is in the progress log.
+
+- **G1, unattributable events.** An event from one of the window's policies with no
+  `process` or an empty `process.binary` behaves like a late sentinel: the clean span
+  restarts, and if such events keep coming the window ends unverifiable. With
+  `Sigkill`, `Signal` or `Override` it counts as an admin-path hit:
+  - the result is `ROLLED_BACK`, reason `unattributed_enforcement_event`;
+  - the window summary counts `unattributed=N` apart from the sentinel latencies.
+- **G1 confirmed on the real binary.** Same P5 flood, two settings of Tetragon's
+  event cache:
+
+  | Tetragon flags | Sentinel p50 | Security events with no binary |
+  | --- | --- | --- |
+  | `--event-cache-retries 15` (default) | 29.6 s | 286 of 286 |
+  | `--event-cache-retries 3` | 4.9 s | 20 of 20 |
+
+  - The lag follows the retry count. With 3 retries the admin-path kill itself
+    arrived unattributed, and G1 rolled it back after 38.9 s.
+  - On the push run (default flags), P5's enforce case also ended `ROLLED_BACK`
+    through G1, after 64 s instead of 600 s.
+  - ADR 0042 is amended and Accepted.
+- **G3.** e3 is now a reusable workflow, `e3.yml`:
+  - ci runs every scenario and P5's enforce case on every push;
+  - the nightly runs S1, S2, S10, S12 and P5's monitor case;
+  - manual dispatch takes report-only inputs, and every extra Tetragon flag is
+    checked against `--help`.
+  - The nightly path was dispatched once (46182769132): all PASS, monitor
+    `ROLLED_BACK_UNVERIFIABLE`.
+- **Part S, the signed telemetry policy.** A `relay.telemetrypolicy.v1` document with its
+  own DSSE payload type, signed by targets, in the reserved `telemetry` epoch scope.
+  - **Verification:** architecture 7.4's steps 1–9 and 12. Step 11 is replaced by
+    the strict schema, and there is no `keep_env`.
+  - **Guardrails:**
+    - the four security types stay in the allow-list;
+    - patterns and regexes are RE2, within size limits;
+    - every deny rule names event types, and never a security type.
+  - **Delivery:** an apply-worker job in three steps: prepare, then persist (one
+    store generation), then commit. It answers with a new `TelemetryPolicyResult`.
+  - **In the pipeline:**
+    - the policy is applied between batches, so each batch carries one
+      `telemetry_policy_epoch`;
+    - the GetEvents stream reopens with the new allow-list and `deny_list`;
+    - the policy is restored at startup, and an expired one raises
+      `TELEMETRY_POLICY_EXPIRED`;
+    - tampered mode answers `REJECTED_TAMPERED`.
+  - **T-S7 passes:**
+    - epoch-1 batches carry 0 exec events and 68 kprobe events;
+    - the secret in argv is redacted;
+    - the replay is `REJECTED_EPOCH`, and dropping kprobe is `REJECTED_GUARDRAIL`;
+    - the policy survives a restart (StateReport `telemetry:1`).
+  - **The deny list on the real v1.8.0:** the denied binary's execs are 0 of 10;
+    its exits (10) and the other binary's events still arrive.
+- **G2, Tetragon's memory.**
+  - The heartbeat's `TetragonHealth` carries Tetragon's cgroup `memory.current` and
+    `memory.high`. relayd reads them under the real unit with no added privilege
+    (e3 S3: 184 MB idle).
+  - `Alert{TETRAGON_MEMORY}` fires after more than 60 s above MemoryHigh.
+  - The tetragon-memory job's `MemoryHigh=2G OOMScoreAdjust=-900` round:
+    `memory.current` held at ≤ 2,047 MiB, `memory.events high 1787`, no OOM, the
+    canary was still killed, and the sentinel lag stayed at a max of 18 ms.
+  - **But this runner's unthrottled plateau was 2.2–2.5 GB**, not F1's 1.1–1.5 GB
+    (Q1).
+
+| Item | Status | Commits |
+| --- | --- | --- |
+| 1 Progress line for b3efd3a | done | `db7776e` |
+| 2 G1, its tests, the real-Tetragon confirmation; ADR 0042 Accepted | done | `e1fd63b`, `d06a833`, `86c28ad`, `aa17585` |
+| 3 G3 split P5 | done | `d06a833`, `86c28ad` |
+| 4 Part S, E1.4 guardrails, T-S7; ADR 0039 Accepted | done | `05f4ce1`, `9bec97b`, `0a1d87f`, `48604ec`, `e6114f0`, `d9aa96f`, `0f9ada5`, `2fe0a5f`, `a907d37`, `e47a5e3`, `aa17585`, `460ac50` |
+| 5 G2 memory run, heartbeat field, alert; ADR 0041 Accepted | done | `dc36164`, `9f183b3` |
+
+## S5.2 Files added or changed (since `b3efd3a`; generated `control.pb.go` excluded)
+
+```
+.github/workflows/{ci,e3,nightly-fuzz}.yml   e3 reusable; nightly P5 monitor; FuzzTelemetryPolicy
+api/relay/control/v1/control.proto            TelemetryPolicy(16), TelemetryPolicyResult(15),
+                                              Alert TELEMETRY_POLICY_EXPIRED(11), TETRAGON_MEMORY(12),
+                                              TetragonHealth.memory_current_bytes(6)/memory_high_bytes(7)
+internal/apply/{health,engine}.go (+tests)    G1
+internal/verify/telemetry.go (+tests, fuzz)   AcceptTelemetryPolicy, guardrails; verify.go reserves the scope
+internal/limits/limits.go                     telemetry policy limits, vocabularies, TetragonMemoryHigh
+internal/config/{validate,errors}.go          allowed_scopes may not contain "telemetry"
+internal/store/{index,store,applied,telemetrypolicy}.go (+tests)
+internal/tetra/{client,config}.go, denylist_integration_test.go
+internal/telemetry/{policy,pipeline,spool}.go (+tests), chainverify, batchtest
+internal/agent/{telemetrypolicy,tetragonmemory,applyworker,controlloop,outbox,reconcile,snapshot,tampered}.go (+tests)
+cmd/relayd/{main,telemetry,cgroupstat,e3tuning_testca}.go (+tests)
+cmd/bundlesign-test/e3telemetry.go, cmd/e3controller/*, cmd/e3tetra/sentinellag.go, cmd/e3collector
+scripts/e3-run.sh (T-S7, P5_CASES, E3_SCENARIOS=p5, E3_REPORT_ONLY), scripts/f1-tetragon-memory.sh
+docs: ADR 0039 s.11, ADR 0041 s.10, ADR 0042 G1, server-contract 10.3/10.4/10.6/10.7, telemetry-contract
+```
+
+72 files, +3,892 / −330 at `dc36164` (`git diff --stat b3efd3a..HEAD`).
+
+## S5.3 Command output
+
+```
+$ go test -count=1 -cover ./internal/verify/ ./internal/store/ ./internal/telemetry/ ./internal/telemetry/chainverify ./internal/agent/ ./internal/apply/ ./internal/tetra/ ./internal/config/ ./cmd/relayd/
+ok   github.com/bshlisky/tetragon-relay/internal/verify 1.330s coverage: 99.1% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/store 16.925s coverage: 96.0% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/telemetry 11.353s coverage: 92.1% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/telemetry/chainverify 0.185s coverage: 93.1% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/agent 28.440s coverage: 94.2% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/apply 23.340s coverage: 93.0% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/tetra 0.525s coverage: 87.0% of statements
+ok   github.com/bshlisky/tetragon-relay/internal/config 0.475s coverage: 91.5% of statements
+ok   github.com/bshlisky/tetragon-relay/cmd/relayd 0.387s coverage: 14.7% of statements
+$ GOOS=linux golangci-lint run ./...
+0 issues.
+$ make breaking
+buf breaking --against ".git#ref=6bc2b62c8aa31685b61e351bc42c4bb33f33367e"   (rc 0)
+```
+
+internal/tetra's 87.0 % is on macOS, where the Linux-only peer checks are not compiled.
+It was 87.1 % there before this session; CI's Linux coverage90 gate passed on
+`a907d37`.
+
+E3 on `a907d37` (run 46185738077):
+
+```
+E3 RESULT: S1..S13 PASS; T-S1..T-S5 PASS; T-S6 INFO; T-S7 PASS; P4-RSS PASS; P4-TUNING INFO; P5-CONTROL-UNDER-LOAD PASS
+```
+
+## S5.4 Mapping: item → functions → tests
+
+| Item | Functions | Tests |
+| --- | --- | --- |
+| G1 | `apply.unattributable`, `isEnforcementEvent`, `runHealthWindow`, `reasonUnattributedEnforcement`, engine rollback detail | `TestRunHealthWindow_UnattributedSigkill_RolledBack`, `_UnattributedPost_Unverifiable`, `_OneUnattributedPost_Extends`, `TestUnattributable_Scope`, `TestApply_UnattributedSigkill_RolledBack`; e3 P5; dispatched run 46182767059 |
+| G3 | `e3.yml`, `P5_CASES`, `E3_SCENARIOS=p5`, `print_summary_and_exit` | ci e3 (enforce), dispatch 46182769132 (monitor) |
+| S1/S2 | `verify.AcceptTelemetryPolicy`, `CheckTelemetryGuardrails`, `ParseTelemetryPolicyUnverified`; reserved scope in `Verify` and config | `TestVerifyTelemetryPolicy_*` (30 rejection cases), `TestVerify_TelemetryScopeReserved`, `FuzzTelemetryPolicy`, config table |
+| S3 | `store.CommitTelemetryPolicy`/`TelemetryPolicy`; `agent.processTelemetryPolicy`, `SubmitTelemetryPolicy`; `relayd.telemetrySink`, `policySpec`, `restoreTelemetryPolicy`; `telemetry.NewPolicy`, `Pipeline.SetPolicy`; `tetra.StreamEventsFiltered` | `TestTelemetryPolicy_*` (store, agent), `TestPipeline_SetPolicy_*`, `TestNewPolicy_Validation`, `TestClient_StreamEventsFiltered_DenyList`, `TestIntegration_DenyList`, `TestRestoreTelemetryPolicy` |
+| S4 | `Spool.SetTelemetryPolicyEpoch`; `chainverify` per-epoch counts | `TestPipeline_SetPolicy_BetweenBatches`, `TestVerify_ReportsTelemetryPolicyEpochs` |
+| S5 | `scenario_ts7`, `bundlesign-test e3-telemetry`, e3controller `--telemetry-policy` | e3 T-S7, S13 |
+| D3 expiry, tampered | `checkTelemetryPolicyExpiry`, `TamperedJobs.SubmitTelemetryPolicy` | `TestApplyWorker_TelemetryPolicyExpiryAlert`, `TestTamperedJobs_TelemetryPolicy`, e3 S13 |
+| G2 | `agent.TetragonMemoryWatch`, `RealSnapshotProvider.Memory`, `relayd.tetragonMemory`/`readMemory`, `e3tetra --mode=sentinel-lag` | `TestTetragonMemoryWatch`, `TestRealSnapshotProvider_TetragonMemory`, `TestReadMemory`, e3 S3, tetragon-memory `g2-memoryhigh-2g` |
+
+## S5.5 Invariants and threats addressed
+
+- **Missing input never reads as health (G1).** An unattributed event from a checked
+  policy is never read as "not an admin process".
+- **Security events can't be turned off by signed policy.**
+  - Guardrails at verify; `telemetry.NewPolicy` checks again; `tetra` refuses an empty
+    deny rule.
+  - The builder never drops a security event.
+  - Within one Tetragon Filter every set field must match (measured), so a deny rule
+    can't reach a type it doesn't name.
+- **Replay.** The telemetry epoch moves in the same store generation as the policy, and
+  only there (`RecordEpoch` and `CommitApplied` refuse the scope). A bundle can't use
+  the scope.
+- **Cross-type confusion.** DSSE's PAE binds the payload type: a bundle signature can't
+  verify as a telemetry policy (`bundle as telemetry policy = REJECTED_SCHEMA`).
+- **Privacy on restart.** A persisted policy that doesn't rebuild keeps telemetry off
+  rather than drop its redaction.
+- **Isolation.** telemetry imports nothing from verify, agent or store (depguard); it
+  sees an immutable `PolicySpec`.
+- **No privilege added.** Tetragon's memory is read from world-readable cgroup files.
+  The unit is unchanged.
+
+## S5.6 Deviations
+
+1. **G1's action set is broader than the decision.** It is Sigkill, Signal and Override
+   on any hook, not "Sigkill, or Override on an exec hook". The existing admin-path rule
+   treats all three alike, and this rejects more.
+2. **G1's "from one of the window's policies"** is implemented as anything on the
+   window stream except the sentinel's policy. The stream subscribes to nothing else.
+3. **`TelemetryPolicyResult` is a new agent message** rather than a reused
+   `ApplyResult`. That keeps the controller's bundle bookkeeping unambiguous. It reuses
+   `ApplyResult.Status` and the outbox's results bound.
+4. **Startup does not re-verify the persisted policy's signature.** The store HMAC
+   covers the bytes; schema, guardrails and epoch are re-checked (ADR 0039 s.11).
+5. **The store index schema stays `relay.store.index.v2`.** The new entry is optional
+   and omitted when unset, so existing indexes keep their HMAC. An older relayd would
+   read an index carrying the entry as tampered (no downgrade).
+6. **A non-security event of a type the new policy forbids, already queued from the old
+   stream, is dropped and counted** (`policy_filtered_events`). A security event never
+   is.
+7. **F2's loss estimate is off while exec or exit is absent or denied.** Otherwise every
+   exit would read as a Tetragon drop.
+8. **G2 is reported by relayd, not relay-probe.** relay-probe is a one-shot
+   ExecStartPre with no heartbeat. e3's own `tetragon.service` gets no MemoryHigh; only
+   the tetragon-memory job sets it, so P5 is not perturbed.
+9. **P5-only mode runs S1, S2, S10 and S12 first.** testenroll needs the SRK the first
+   unit start provisions (run 46182641396). P5's bundles are signed by S10's v3 root,
+   and its enforce policy needs S12's monitor history (G5).
+10. **The bench fix (`e47a5e3`)** gives `BenchmarkPipeline5k` the default all-types
+    allow-list. The baseline commit spooled every event too, so the gate still compares
+    like with like.
+
+## S5.7 Dependencies added
+
+None.
+
+## S5.8 Known limitations
+
+- relay.yaml's `collector.event_types` still sets the built-in default (epoch 0). It can
+  omit a security type locally (Q2).
+- The expiry check runs on the reconcile cycle (60 s), not at the exact instant.
+- A deny rule is applied by Tetragon, and relayd does not re-check it. Events already in
+  relayd when a deny rule arrives are spooled.
+
+## S5.9 Open questions for the architect
+
+**Q1. MemoryHigh=2G versus this runner's plateau.**
+- With production flags and no MemoryHigh, Tetragon reached 2.2–2.5 GB in this run
+  (46186327224), against 1.1–1.5 GB in session 4's F1 rounds, with the same flood
+  and client.
+- At 2G it was throttled 1,787 times. Enforcement and the sentinel were unaffected.
+- Keep 2G (throttling is the intended behavior under a flood), or size it from a
+  fleet measurement in step 8?
+
+**Q2. Should relay.yaml's `collector.event_types` also be required to keep the four
+security types?** The signed policy can't remove them, but the local default can.
+
+**Q3. Unattributed parents.** G1 requires `process.binary`. Should a missing `parent`
+(or empty ancestors) in an enforcement event also count, given that the admin-path rule
+checks the whole tree?
+
+**Q4. The sentinel didn't lag in the tetragon-memory job.** That job runs about 7.5k
+execs/s with a 2,000 msgs/s client, and its sentinel's p50 was 0 ms in every round. P5
+shows 28–30 s. The difference is the client (relayd under its quota, with its telemetry
+stream) or the process (relayd versus a long-lived e3tetra). Worth isolating in step 8
+before tuning anything.
+
+**Q5. chainverify and the epoch.** Should a decrease of `telemetry_policy_epoch` within
+one chain become a finding? It is never produced by the agent.
+
+## S5.10 Self-review: where a reviewer is most likely to find a bug
+
+1. **`Pipeline.SetPolicy` against ingest.** The `streamMu` ordering:
+   - a policy stored between ingest's `Load` and its `streamCancel` registration is
+     safe because both happen under the mutex;
+   - a cancel delivered after the stream already ended is consumed by the next
+     iteration's `policyRestart.Swap`, which skips one backoff.
+2. **The builder's `switchPolicy`.** It is called at the loop top and again in the ready
+   case. A policy stored after the second call but before `take` returns applies to the
+   next batch of events, not these. Those events come from the old stream, so this
+   matches the documented rule.
+3. **prepare → persist → commit.** If `commit` fails (only in tampered mode, which never
+   reaches this path), the store and the pipeline disagree until restart. The detail
+   says so.
+4. **`unattributable` treats an empty `policy_name` as the window's.** A Tetragon that
+   stopped reporting `policy_name` would make every window unverifiable. That fails
+   closed, by design.
+5. **`readMemory` treats an unreadable `memory.high` as unset** (the 2 GiB default), but
+   an unparsable one as an error.
+
+## S5.11 Profile breakdown
+
+Unchanged in kind. bench on `e47a5e3` passes the same-machine regression gate (progress
+log).
+
+## S5.12 Compression ratio and spool hours
+
+Unchanged (S4.12).
+
+## S5.13 Tetragon's memory (G2)
+
+From ADR 0041 section 10 (run 46186327224, report only):
+
+```
+F1 baseline cgroup memory.current: 10s=374M ... 110s=2561M ... 180s=2464M
+F1 baseline cgroup memory.high=max memory.max=max memory.events: low 0 high 0 max 0 oom 0 oom_kill 0
+F1 baseline e3tetra: SENTINEL fired=91 arrived=90 missing=1 p50_ms=0 p90_ms=0 max_ms=2
+F1 g2-memoryhigh-2g cgroup memory.current: 10s=364M 20s=629M 30s=919M 40s=1160M 50s=1557M 60s=1762M 70s=2047M ... 180s=2043M
+F1 g2-memoryhigh-2g cgroup memory.high=2147483648 memory.max=max memory.events: low 0 high 1787 max 0 oom 0 oom_kill 0
+F1 g2-memoryhigh-2g oom_score_adj=-900
+F1 g2-memoryhigh-2g e3tetra: SENTINEL fired=91 arrived=90 missing=1 p50_ms=0 p90_ms=1 max_ms=18
+F1 RESULT g2-memoryhigh-2g: rss_before=171M rss_max=2052M rss_end=2010M growth_last_60s=3.8% plateau=yes canary_rc=137 (137 = killed)
+F1 RESULT env-collection-on: rss_before=169M rss_max=8402M rss_end=8402M growth_last_60s=10.3% plateau=no canary_rc=137
+```
+
+## S5.14 E3 evidence
+
+**T-S7** (run 46185738077):
+
+```
+TelemetryPolicyResult status=APPLIED epoch=1 ... event types [process_exit process_kprobe process_tracepoint process_uprobe process_lsm], 1 added pattern(s), 0 deny rule(s)
+TelemetryPolicyResult status=REJECTED_EPOCH epoch=0 ... REJECTED_EPOCH: epoch not greater than current
+TelemetryPolicyResult status=REJECTED_GUARDRAIL epoch=0 ... guardrail rejection: event_types must keep process_kprobe
+T-S7 before restart: batches0=9 exec0=46 kprobe0=32 batches1=6 exec1=0 kprobe1=22 kprobe1_redacted=19
+T-S7 chain: telemetry_policy_epochs=map[0:9 1:6]
+StateReport epochs OK: map[e3-scope:5 telemetry:1]
+T-S7 after restart: batches0=9 exec0=46 kprobe0=32 batches1=13 exec1=0 kprobe1=68 kprobe1_redacted=26
+```
+
+**S13** (tampered): `TelemetryPolicyResult status=REJECTED_TAMPERED ... store TAMPERED:
+telemetry runs the built-in default; every telemetry policy is rejected until operator
+re-enrollment`.
+
+**P5, enforce only, default Tetragon flags** (same run):
+
+```
+P5 "step":"health_window_stats","detail":"passed=false reason=unattributed_enforcement_event nominal=1m0s elapsed=1m4.078s sentinels fired=33 arrived=18 late=31 ... p50_ms=28076 ... unattributed=1 relayd_cpu=23.4% nr_throttled=+564"
+P5 admin-path shell exit status: 137 (137 = SIGKILL)
+P5 generated=925608 (10009/s) received=186356 (2015/s) wall=92.5s relayd_cpu=21.62s (23.38% of one core) nr_throttled=+798
+P5 outcome: monitor=none enforce=ROLLED_BACK
+```
+
+**G1 confirmation, `--event-cache-retries 3`** (dispatched 46182767059, report only):
+`passed=false reason=unattributed_enforcement_event ... p50_ms=4874 ... unattributed=1
+relayd_cpu=23.6%`; `P5 kprobe/lsm events in telemetry with an empty binary: 20 of 20`.
+**Default flags, monitor case** (46182769132): `reason=health_unverifiable ...
+p50_ms=29646 ... unattributed=0`; `286 of 286`.
+
+**Deny list** (integration): `DENYLIST counts: exec denied=0 exit denied=10 exec
+kept=10 exit kept=10`.
+
+**G2 under the real unit** (e3 S3, run 46186327224): `heartbeat ...
+tetragon_memory_current=184324096 tetragon_memory_high=0`.
+
 ## Progress log
 
 One dated line per push: commit, what changed, the CI result observed.
@@ -1417,3 +1738,8 @@ One dated line per push: commit, what changed, the CI result observed.
 - 2026-11-28 `060fd65` (F2: exits don't remove execs): run 46156508611: ci ✓, bench ✓, integration ✓ (`TestIntegration_ForkOnlyChildExits`: fork-only children exit with their own exec_id), tetragon-memory ✓, e3 ✓.
 - 2026-11-28 `06249f9` (F2: fork-only exits never counted): run 46163015520: **ci ✓, bench ✓ (9,519 ≤ 12,248 ns), integration ✓ (rule counts 0), tetragon-memory ✓, e3 ✓: S1–S13, T-S1–T-S5, P4-RSS (61.8 MiB) and P5 PASS.** **Session 4 stops here, at a green boundary; Part S (item 5) is next.**
 - 2026-11-28 `b3efd3a` (session-4 report; ADR 0042 evidence; ADR 0041 F0.2): run 46170052711: **ci ✓, bench ✓ (10,415 ≤ 14,156 ns), integration ✓, tetragon-memory ✓, e3 ✓: S1–S13, T-S1–T-S5, P4-RSS (62.8 MiB) and P5 PASS**; P4-TUNING and T-S6 INFO.
+- 2026-11-28 `2c1e95e`, `db7776e`, `e1fd63b`, `d06a833` (decisions-4; progress line; G1; e3 reusable, P5 split): run 46182627498 canceled (superseded); dispatched e3 46182641396 (report only) stopped at testenroll ("SRK not provisioned").
+- 2026-11-28 `86c28ad` (P5-only mode runs S1, S2 first): run 46182763091 canceled (superseded). Dispatched e3 **46182767059** (`--event-cache-retries 3`, report only): S1, S2, S10, S12, P5 PASS, enforce `ROLLED_BACK` via `unattributed_enforcement_event`, sentinel p50 4,874 ms. Dispatched e3 **46182769132** (the nightly's monitor case): S1, S2, S10, S12, P5 PASS, monitor `ROLLED_BACK_UNVERIFIABLE`, sentinel p50 29,646 ms.
+- 2026-11-28 `05f4ce1`…`a907d37` (Part S, T-S7): run 46185738077: ci ✓, **bench ✗** (`pipeline did not drain: delivered 200000, received 120279`: the bench's exec-only allow-list), integration ✓ (`DENYLIST` as expected), tetragon-memory ✓, **e3 ✓: S1–S13, T-S1–T-S5, T-S7, P4-RSS, P5 PASS**.
+- 2026-11-28 `aa17585`, `dc36164` (docs; G2): run 46186327224: ci ✓, bench ✗ (the same bench bug), integration ✓, tetragon-memory ✓ (G2 round, S5.13), e3 ✓ (S3: heartbeat carries `tetragon_memory_current`).
+- 2026-11-28 `e47a5e3` (bench allow-list): run 46191277978: bench ✓ (others in progress when this was written).
