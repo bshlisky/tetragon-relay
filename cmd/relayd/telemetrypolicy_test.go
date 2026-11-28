@@ -42,7 +42,7 @@ func TestRestoreTelemetryPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	if p, err := restoreTelemetryPolicy(st); p != nil || err != nil {
 		t.Fatalf("empty store: %v %v", p, err)
 	}

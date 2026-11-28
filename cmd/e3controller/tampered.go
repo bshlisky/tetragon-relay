@@ -109,6 +109,12 @@ func runTampered(ctx context.Context, cfg config, n int64, stream testcontroller
 			break
 		}
 	}
+	// D3: in tampered mode every telemetry policy is REJECTED_TAMPERED.
+	for i, path := range cfg.telemetryPolicies {
+		if err := sendTelemetryPolicy(ctx, cfg, n, stream, seq, msgs, errs, i, path); err != nil {
+			return err
+		}
+	}
 	if len(cfg.trustUpdates) > 0 {
 		var roots [][]byte
 		for _, p := range cfg.trustUpdates {

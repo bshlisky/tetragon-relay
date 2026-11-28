@@ -264,7 +264,7 @@ jobs:
             exit 1
           fi
 
-      - name: Run E3 scenarios (S1-S13, T-S1-T-S5, P4-RSS, P5-CONTROL-UNDER-LOAD; or S10, S12, P5)
+      - name: Run E3 scenarios (S1-S13, T-S1-T-S5, T-S7, P4-RSS, P5-CONTROL-UNDER-LOAD; or S10, S12, P5)
         run: |
           # e3-run.sh re-points the runner's /var/run to RHEL 9's ../run
           # (Ubuntu ships /run), so relay-probe's usrmerge check passes

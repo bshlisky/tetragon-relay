@@ -43,7 +43,7 @@ func TestTelemetryPolicy_CommitPersistsAndReopens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s2.Close()
+	defer func() { _ = s2.Close() }()
 	raw, epoch, ok, err := s2.TelemetryPolicy()
 	if err != nil || !ok || epoch != 5 || !bytes.Equal(raw, []byte(`{"v":2}`)) {
 		t.Fatalf("reopen: raw=%q epoch=%d ok=%t err=%v", raw, epoch, ok, err)

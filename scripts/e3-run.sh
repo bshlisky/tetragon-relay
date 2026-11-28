@@ -1589,12 +1589,130 @@ scenario_ts5() {
 }
 
 # ---------------------------------------------------------------------
+# T-S7 (step 7b S5, ADR 0039 section 11): a signed telemetry policy. Epoch
+# 1 drops process_exec from the allow-list and adds the argv pattern
+# (--e3-tsseven=)\S+. Pass:
+#   - the controller sees APPLIED, then REJECTED_EPOCH for the same policy
+#     again, then REJECTED_GUARDRAIL for an epoch-2 policy without
+#     process_kprobe;
+#   - batches built before carry telemetry_policy_epoch 0 and contain exec
+#     events; batches with epoch 1 contain no exec event, still contain
+#     kprobe (security) events, and the kprobe events whose argv carried
+#     --e3-tsseven=<secret> arrive redacted; the secret is nowhere in the
+#     decoded events or the collector's store;
+#   - after the restart, a StateReport carries epochs telemetry:1;
+#   - after a relayd restart the persisted policy still applies (new
+#     batches are epoch 1, still no exec);
+#   - no TELEMETRY_LOSS alert (F2's estimate is off without exec).
+# Runs after P5 (the policy persists, and P4-RSS, T-S6 and P5 need exec
+# events) and before S13.
+# ---------------------------------------------------------------------
+TS7_STORE=${COLLECTOR_DIR}/ts7.jsonl
+ts7_counts() {
+	# The decoded report, per telemetry_policy_epoch of the batch each
+	# event came in: exec and kprobe events, and redacted kprobe events.
+	awk '
+		/^REPORT batch / { e = ($0 ~ /"telemetry_policy_epoch":1,/) ? 1 : ($0 ~ /"telemetry_policy_epoch":0,/ ? 0 : -1); if (e == 1) b1++; if (e == 0) b0++ }
+		/^REPORT   event / {
+			if (e == 1) { if (/ProcessExec/) x1++; if (/ProcessKprobe/) { k1++; if (/\[REDACTED\]/) r1++ } }
+			if (e == 0) { if (/ProcessExec/) x0++; if (/ProcessKprobe/) k0++ }
+		}
+		END { printf "batches0=%d exec0=%d kprobe0=%d batches1=%d exec1=%d kprobe1=%d kprobe1_redacted=%d\n", b0, x0, k0, b1, x1, k1, r1 }'
+}
+scenario_ts7() {
+	log "T-S7: signed telemetry policy: exec dropped, pattern added; replay REJECTED_EPOCH; no kprobe REJECTED_GUARDRAIL"
+	write_dropins "e3.conf=$(e3_dropin)"
+	ok=true
+	stop_unit
+	stop_collector
+	sudo find "${SPOOL_DIR}" -mindepth 1 -delete
+	rm -f "${TS7_STORE}"
+	local secret counts1 counts2 rep
+	secret=e3s7-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')
+	local tp=(--key "${E3_KEYS}/v3/targets.key" --host-uuid "${HOST_UUID}")
+	"${BIN_DIR}/bundlesign-test" e3-telemetry "${tp[@]}" --out "${BUNDLE_DIR}/ts7-tp1.json" --epoch 1 \
+		--event-type process_exit --event-type process_kprobe --event-type process_tracepoint --event-type process_uprobe --event-type process_lsm \
+		--argv-pattern '(--e3-tsseven=)\S+' || ok=false
+	"${BIN_DIR}/bundlesign-test" e3-telemetry "${tp[@]}" --out "${BUNDLE_DIR}/ts7-tp2-nokprobe.json" --epoch 2 \
+		--event-type process_exec --event-type process_exit --event-type process_tracepoint --event-type process_uprobe --event-type process_lsm || ok=false
+	start_collector ts7 "${TS7_STORE}"
+	start_controller ts7 --mode bundles --overall-timeout 300s --apply-timeout 120s --bundle-delay 15s \
+		--telemetry-policy "${BUNDLE_DIR}/ts7-tp1.json" --expect-telemetry APPLIED \
+		--telemetry-policy "${BUNDLE_DIR}/ts7-tp1.json" --expect-telemetry REJECTED_EPOCH \
+		--telemetry-policy "${BUNDLE_DIR}/ts7-tp2-nokprobe.json" --expect-telemetry REJECTED_GUARDRAIL
+	SCENARIO_SINCE=$(date '+%Y-%m-%d %H:%M:%S')
+	start_unit || ok=false
+	events_for 8 # under the built-in default, epoch 0
+	for _ in $(seq 1 120); do
+		grep -q 'telemetry policy 1 OK' /tmp/e3controller-ts7.log && break
+		sleep 1
+	done
+	grep -q 'telemetry policy 1 OK' /tmp/e3controller-ts7.log || { echo "T-S7: the policy was not APPLIED" >&2; ok=false; }
+	sleep 3 # the GetEvents stream reopens with the new allow-list
+	(
+		set +x
+		end=$((SECONDS + 8))
+		while [ "${SECONDS}" -lt "${end}" ]; do
+			/usr/bin/true
+			/tmp/e3-baseline-placeholder -c '/usr/bin/true; /usr/bin/true' e3ts7 "--e3-tsseven=${secret}" 2>/dev/null || true
+			sleep 0.3
+		done
+	)
+	wait "${ctrl_pid}" || ok=false
+	cat /tmp/e3controller-ts7.log
+	wait_spool_empty 60 || ok=false
+	rep=$(collector_report "${TS7_STORE}" --decode) || ok=false
+	grep -E 'REPORT (chain|CLEAN)' <<<"${rep}"
+	counts1=$(ts7_counts <<<"${rep}")
+	echo "T-S7 before restart: ${counts1}"
+	# shellcheck disable=SC2086
+	eval "local ${counts1}"
+	[ "${batches0}" -gt 0 ] && [ "${exec0}" -gt 0 ] || { echo "T-S7: no exec events under epoch 0 (the before half is vacuous)" >&2; ok=false; }
+	[ "${batches1}" -gt 0 ] || { echo "T-S7: no batch carries telemetry_policy_epoch 1" >&2; ok=false; }
+	[ "${exec1}" = 0 ] || { echo "T-S7: ${exec1} exec event(s) under epoch 1" >&2; ok=false; }
+	[ "${kprobe1}" -gt 0 ] || { echo "T-S7: no kprobe event under epoch 1" >&2; ok=false; }
+	[ "${kprobe1_redacted}" -gt 0 ] || { echo "T-S7: the new pattern redacted nothing" >&2; ok=false; }
+	if grep -qF "${secret}" <<<"${rep}" || grep -qF "${secret}" "${TS7_STORE}"; then
+		echo "T-S7: the --e3-tsseven value reached the collector" >&2
+		ok=false
+	fi
+	grep -o 'telemetry_policy_epochs=map\[[^]]*\]' <<<"${rep}" | sed 's/^/T-S7 chain: /'
+
+	log "T-S7: restart; the persisted policy still applies"
+	start_controller ts7-state --mode state --expect-epoch telemetry=1 --overall-timeout 120s
+	sudo systemctl restart "${UNIT}" || ok=false
+	sleep 3
+	events_for 6
+	wait "${ctrl_pid}" || { echo "T-S7: no StateReport with epochs telemetry:1" >&2; ok=false; }
+	cat /tmp/e3controller-ts7-state.log
+	wait_spool_empty 60 || ok=false
+	rep=$(collector_report "${TS7_STORE}" --decode) || ok=false
+	counts2=$(ts7_counts <<<"${rep}")
+	echo "T-S7 after restart: ${counts2}"
+	local b1_before=${batches1}
+	eval "local ${counts2}"
+	[ "${batches1}" -gt "${b1_before}" ] || { echo "T-S7: no new epoch-1 batch after the restart" >&2; ok=false; }
+	[ "${exec1}" = 0 ] || { echo "T-S7: exec events after the restart" >&2; ok=false; }
+	journal=$(scenario_journal)
+	grep -E '"step":"telemetry_policy_(applied|result|stream_reopened)"|telemetry_policy_stream_reopened' <<<"${journal}" | head -5
+	grep -q '"step":"telemetry_policy_applied"' <<<"${journal}" || { echo "T-S7: no telemetry_policy_applied record" >&2; ok=false; }
+	if grep -q 'kind=TELEMETRY_LOSS' <<<"${journal}"; then
+		echo "T-S7: TELEMETRY_LOSS raised with exec dropped (F2's estimate must be off)" >&2
+		ok=false
+	fi
+	stop_unit
+	stop_collector
+	record_result T-S7 "$([ "${ok}" = true ] && echo PASS || echo FAIL)"
+}
+
+# ---------------------------------------------------------------------
 # S13 (step 7a A4, ADR 0038): tampered mode. With relayd stopped, one
 # hex digit of the store index's HMAC is changed in place (same file,
 # owner and mode), so store.Open reports HMAC mismatch -> TAMPERED.
 # relayd must start (READY=1, no restart loop), send Alert{TAMPER} as its
 # first message, heartbeat with an empty epochs map, answer a bundle
-# REJECTED_TAMPERED and a TrustUpdate with TRUST_UPDATE_REJECTED, leave
+# REJECTED_TAMPERED, a telemetry policy (T-S7's) REJECTED_TAMPERED (D3)
+# and a TrustUpdate with TRUST_UPDATE_REJECTED, leave
 # Tetragon's loaded set unchanged, and never die of SIGSYS. The original
 # index is restored afterwards so S4 runs on an intact store.
 # ---------------------------------------------------------------------
@@ -1617,6 +1735,7 @@ PY
 	before=$(loaded_names)
 	start_controller s13 --mode tampered --min-heartbeats 2 --overall-timeout 150s --apply-timeout 30s --alert-timeout 30s \
 		--bundle "${BUNDLE_DIR}/s12-monitor.json" --expect REJECTED_TAMPERED \
+		--telemetry-policy "${BUNDLE_DIR}/ts7-tp1.json" --expect-telemetry REJECTED_TAMPERED \
 		--trust-update "${BUNDLE_DIR}/root-v2.json"
 	start_unit || ok=false
 	wait "${ctrl_pid}" || ok=false
@@ -1661,7 +1780,7 @@ main() {
 
 	if ! start_swtpm_chardev; then
 		echo "no /dev/tpmrm0; every scenario needs it" >&2
-		for s in S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 T-S1 T-S2 T-S3 P4-RSS P5-CONTROL-UNDER-LOAD T-S4 T-S5; do record_result "${s}" FAIL; done
+		for s in S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 T-S1 T-S2 T-S3 P4-RSS P5-CONTROL-UNDER-LOAD T-S4 T-S5 T-S7; do record_result "${s}" FAIL; done
 	else
 		# C5: the two identity-free scenarios first, then testenroll,
 		# then the identity scenarios.
@@ -1705,10 +1824,11 @@ main() {
 			scenario_p4_rss
 			scenario_ts6 # observation (V3)
 			scenario_p5  # after P4-RSS: its own bundle at epoch 7
+			scenario_ts7 # after P5: its telemetry policy persists and drops exec
 			scenario_s13 # needs S10's root-v2.json and S12's bundle; restores the index
 			scenario_s4  # last: revocation is terminal for this store (ADR 0035)
 		else
-			for s in S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 T-S1 T-S2 T-S3 P4-RSS P5-CONTROL-UNDER-LOAD T-S4 T-S5; do record_result "${s}" FAIL; done
+			for s in S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 T-S1 T-S2 T-S3 P4-RSS P5-CONTROL-UNDER-LOAD T-S4 T-S5 T-S7; do record_result "${s}" FAIL; done
 		fi
 		write_dropins
 		no_sigsys_in_job
