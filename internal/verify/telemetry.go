@@ -21,7 +21,7 @@ const TelemetryPolicyPayloadType = "application/vnd.relay.telemetrypolicy.v1+jso
 const TelemetryPolicySchema = "relay.telemetrypolicy.v1"
 
 // TelemetryPolicy is an accepted telemetry policy. It is never mutated
-// after VerifyTelemetryPolicy returns it.
+// after AcceptTelemetryPolicy returns it.
 type TelemetryPolicy struct {
 	PolicyID  string
 	Epoch     uint64
@@ -48,7 +48,7 @@ type TelemetryDenyRule struct {
 	BinaryRegex []string
 }
 
-// TelemetryResult is VerifyTelemetryPolicy's outcome. Policy and
+// TelemetryResult is AcceptTelemetryPolicy's outcome. Policy and
 // RawEnvelope are set only on CodeAccept.
 type TelemetryResult struct {
 	Code        Code
@@ -57,7 +57,7 @@ type TelemetryResult struct {
 	RawEnvelope []byte
 }
 
-// TelemetryInput is what VerifyTelemetryPolicy needs: Input's fields
+// TelemetryInput is what AcceptTelemetryPolicy needs: Input's fields
 // without the policy parser, guardrails, allowed scopes or Tetragon
 // version, which a telemetry policy does not use.
 type TelemetryInput struct {
@@ -92,14 +92,14 @@ func treject(code Code, reason string) TelemetryResult {
 	return TelemetryResult{Code: code, Reason: boundReason(reason)}
 }
 
-// VerifyTelemetryPolicy implements ADR 0039 section 11: architecture 7.4's
+// AcceptTelemetryPolicy implements ADR 0039 section 11: architecture 7.4's
 // steps 1–9 and 12, in that order, for a telemetry policy. Step 10 (the
 // Tetragon version) does not apply. Step 11 is replaced by the strict
 // schema: the payload has no field that can carry YAML policy content, and
 // an unknown field (such as "policies") is REJECTED_SCHEMA. Step 12 is the
 // telemetry guardrail set (CheckTelemetryGuardrails). It never panics and
 // performs no I/O.
-func VerifyTelemetryPolicy(in TelemetryInput) TelemetryResult {
+func AcceptTelemetryPolicy(in TelemetryInput) TelemetryResult {
 	// Step 1.
 	if len(in.Envelope) > limits.MaxEnvelopeBytes {
 		return treject(CodeRejectedSchema, "envelope exceeds maximum size")

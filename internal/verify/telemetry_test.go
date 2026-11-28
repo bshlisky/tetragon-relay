@@ -48,9 +48,9 @@ func tpInput(t *testing.T, payload map[string]any, payloadType string, current u
 	}
 }
 
-func TestVerifyTelemetryPolicy_Accept(t *testing.T) {
+func TestAcceptTelemetryPolicy_Accept(t *testing.T) {
 	in := tpInput(t, tpPayload(), verify.TelemetryPolicyPayloadType, 0)
-	res := verify.VerifyTelemetryPolicy(in)
+	res := verify.AcceptTelemetryPolicy(in)
 	if res.Code != verify.CodeAccept {
 		t.Fatalf("Code = %s (%s)", res.Code, res.Reason)
 	}
@@ -65,7 +65,7 @@ func TestVerifyTelemetryPolicy_Accept(t *testing.T) {
 	}
 }
 
-func TestVerifyTelemetryPolicy_Rejections(t *testing.T) {
+func TestAcceptTelemetryPolicy_Rejections(t *testing.T) {
 	cases := []struct {
 		name    string
 		mutate  func(m map[string]any)
@@ -83,7 +83,9 @@ func TestVerifyTelemetryPolicy_Rejections(t *testing.T) {
 		{"not targeted", func(m map[string]any) {
 			m["targets"] = map[string]any{"host_uuids": []string{"44444444-4444-4444-8444-444444444444"}, "selector_digest": ""}
 		}, "", 0, verify.CodeRejectedTarget},
-		{"malformed target", func(m map[string]any) { m["targets"] = map[string]any{"host_uuids": []string{"x"}, "selector_digest": ""} }, "", 0, verify.CodeRejectedSchema},
+		{"malformed target", func(m map[string]any) {
+			m["targets"] = map[string]any{"host_uuids": []string{"x"}, "selector_digest": ""}
+		}, "", 0, verify.CodeRejectedSchema},
 		{"replay (epoch equal)", nil, "", 1, verify.CodeRejectedEpoch},
 		{"epoch jump", func(m map[string]any) { m["epoch"] = limits.MaxEpochJump + 1 }, "", 0, verify.CodeRejectedEpoch},
 		{"expired", func(m map[string]any) {
@@ -156,7 +158,7 @@ func TestVerifyTelemetryPolicy_Rejections(t *testing.T) {
 			if pt == "" {
 				pt = verify.TelemetryPolicyPayloadType
 			}
-			res := verify.VerifyTelemetryPolicy(tpInput(t, m, pt, tc.current))
+			res := verify.AcceptTelemetryPolicy(tpInput(t, m, pt, tc.current))
 			if res.Code != tc.want || res.Policy != nil {
 				t.Fatalf("Code = %s (%s), want %s", res.Code, res.Reason, tc.want)
 			}
@@ -164,51 +166,51 @@ func TestVerifyTelemetryPolicy_Rejections(t *testing.T) {
 	}
 }
 
-func TestVerifyTelemetryPolicy_SignatureAndConfig(t *testing.T) {
+func TestAcceptTelemetryPolicy_SignatureAndConfig(t *testing.T) {
 	in := tpInput(t, tpPayload(), verify.TelemetryPolicyPayloadType, 0)
 	// A key outside the targets role.
 	b, _ := json.Marshal(tpPayload())
 	other := newEdgeKey(t)
 	bad := in
 	bad.Envelope = edgeSignEnvelope(verify.TelemetryPolicyPayloadType, b, other)
-	if res := verify.VerifyTelemetryPolicy(bad); res.Code != verify.CodeRejectedSignature {
+	if res := verify.AcceptTelemetryPolicy(bad); res.Code != verify.CodeRejectedSignature {
 		t.Fatalf("foreign key: %s", res.Code)
 	}
 	noTrust := in
 	noTrust.Trust = nil
-	if res := verify.VerifyTelemetryPolicy(noTrust); res.Code != verify.CodeRejectedSignature {
+	if res := verify.AcceptTelemetryPolicy(noTrust); res.Code != verify.CodeRejectedSignature {
 		t.Fatalf("nil trust: %s", res.Code)
 	}
 	noEpochs := in
 	noEpochs.Epochs = nil
-	if res := verify.VerifyTelemetryPolicy(noEpochs); res.Code != verify.CodeRejectedEpoch {
+	if res := verify.AcceptTelemetryPolicy(noEpochs); res.Code != verify.CodeRejectedEpoch {
 		t.Fatalf("nil epochs: %s", res.Code)
 	}
 	epochErr := in
 	epochErr.Epochs = fakeEpochSource{err: errors.New("store")}
-	if res := verify.VerifyTelemetryPolicy(epochErr); res.Code != verify.CodeRejectedEpoch {
+	if res := verify.AcceptTelemetryPolicy(epochErr); res.Code != verify.CodeRejectedEpoch {
 		t.Fatalf("epoch error: %s", res.Code)
 	}
 	badHost := in
 	badHost.HostUUID = "nope"
-	if res := verify.VerifyTelemetryPolicy(badHost); res.Code != verify.CodeRejectedSchema {
+	if res := verify.AcceptTelemetryPolicy(badHost); res.Code != verify.CodeRejectedSchema {
 		t.Fatalf("bad host uuid: %s", res.Code)
 	}
 	big := in
 	big.Envelope = make([]byte, limits.MaxEnvelopeBytes+1)
-	if res := verify.VerifyTelemetryPolicy(big); res.Code != verify.CodeRejectedSchema {
+	if res := verify.AcceptTelemetryPolicy(big); res.Code != verify.CodeRejectedSchema {
 		t.Fatalf("oversized: %s", res.Code)
 	}
 	garbage := in
 	garbage.Envelope = []byte("{")
-	if res := verify.VerifyTelemetryPolicy(garbage); res.Code != verify.CodeRejectedSchema {
+	if res := verify.AcceptTelemetryPolicy(garbage); res.Code != verify.CodeRejectedSchema {
 		t.Fatalf("garbage: %s", res.Code)
 	}
 	logProof := in
 	rootEnv, tk := edgeRoot(t, true, tpNow.Add(time.Hour))
 	logProof.Envelope = edgeSignEnvelope(verify.TelemetryPolicyPayloadType, b, tk)
 	logProof.Trust = edgeTargetsVerifier(t, rootEnv, tpNow)
-	if res := verify.VerifyTelemetryPolicy(logProof); res.Code != verify.CodeRejectedSignature {
+	if res := verify.AcceptTelemetryPolicy(logProof); res.Code != verify.CodeRejectedSignature {
 		t.Fatalf("log proof: %s", res.Code)
 	}
 }
@@ -264,7 +266,7 @@ func FuzzTelemetryPolicy(f *testing.F) {
 	rootEnv, tk := edgeRootForFuzz(tpNow.Add(365 * 24 * time.Hour))
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		env := edgeSignEnvelope(verify.TelemetryPolicyPayloadType, payload, tk)
-		res := verify.VerifyTelemetryPolicy(verify.TelemetryInput{
+		res := verify.AcceptTelemetryPolicy(verify.TelemetryInput{
 			Envelope: env, Now: tpNow, HostUUID: edgeHost,
 			Trust: edgeTargetsVerifier(t, rootEnv, tpNow), Epochs: fakeEpochSource{},
 		})

@@ -75,19 +75,19 @@ const (
 	// MaxBundleIDBytes bounds a bundle's bundle_id field. Step 1 review A7.
 	MaxBundleIDBytes = 128
 
-	// Signed telemetry policy (step 7b Part S, ADR 0039 section 11). Its
-	// policy_id follows MaxBundleIDBytes and BundleIDPattern.
-	//
-	// MaxTelemetryArgvPatterns bounds argv_patterns; each pattern is at
-	// most MaxTelemetryPatternBytes and all of them together at most
-	// MaxTelemetryPatternTotalBytes (deny-list binary_regex entries
-	// count toward the same total).
-	MaxTelemetryArgvPatterns      = 32
-	MaxTelemetryPatternBytes      = 256
+	// MaxTelemetryArgvPatterns bounds a signed telemetry policy's
+	// argv_patterns (step 7b Part S, ADR 0039 section 11). Its policy_id
+	// follows MaxBundleIDBytes and BundleIDPattern.
+	MaxTelemetryArgvPatterns = 32
+	// MaxTelemetryPatternBytes bounds one argv pattern or deny-list
+	// binary_regex.
+	MaxTelemetryPatternBytes = 256
+	// MaxTelemetryPatternTotalBytes bounds all of a policy's patterns and
+	// deny-list regexes together.
 	MaxTelemetryPatternTotalBytes = 8192
-	// MaxTelemetryDenyRules bounds deny_list; MaxTelemetryDenyRegexes
-	// bounds one rule's binary_regex list.
-	MaxTelemetryDenyRules   = 16
+	// MaxTelemetryDenyRules bounds deny_list.
+	MaxTelemetryDenyRules = 16
+	// MaxTelemetryDenyRegexes bounds one deny rule's binary_regex list.
 	MaxTelemetryDenyRegexes = 16
 
 	// MinPolicyVersion bounds a policy's version field from below.
