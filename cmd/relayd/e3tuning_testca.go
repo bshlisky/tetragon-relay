@@ -55,9 +55,9 @@ type pacedSource struct {
 	every time.Duration
 }
 
-func (p pacedSource) StreamEvents(ctx context.Context, types []tetragonpb.EventType, exclude []string, deliver func([]byte) bool) error {
+func (p pacedSource) StreamEvents(ctx context.Context, types []tetragonpb.EventType, deny []telemetry.DenyRule, exclude []string, deliver func([]byte) bool) error {
 	next := time.Now()
-	return p.src.StreamEvents(ctx, types, exclude, func(raw []byte) bool {
+	return p.src.StreamEvents(ctx, types, deny, exclude, func(raw []byte) bool {
 		if d := time.Until(next); d > 0 {
 			select {
 			case <-time.After(d):

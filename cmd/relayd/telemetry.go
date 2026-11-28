@@ -56,8 +56,12 @@ func (t telemetryAuditor) Record(step, detail string, err error) {
 // section 8).
 type tetraEventSource struct{ c *tetra.Client }
 
-func (s tetraEventSource) StreamEvents(ctx context.Context, types []tetragonpb.EventType, exclude []string, deliver func([]byte) bool) error {
-	return s.c.StreamEvents(ctx, types, exclude, deliver)
+func (s tetraEventSource) StreamEvents(ctx context.Context, types []tetragonpb.EventType, deny []telemetry.DenyRule, exclude []string, deliver func([]byte) bool) error {
+	rules := make([]tetra.DenyRule, 0, len(deny))
+	for _, d := range deny {
+		rules = append(rules, tetra.DenyRule{EventTypes: d.EventTypes, BinaryRegex: d.BinaryRegex})
+	}
+	return s.c.StreamEventsFiltered(ctx, types, rules, exclude, deliver)
 }
 
 // startTelemetry builds the pipeline and runs it until ctx ends. A failure

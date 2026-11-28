@@ -44,13 +44,15 @@ type chanSource struct {
 	calls   int
 	mu      sync.Mutex
 	types   []tetragonpb.EventType
+	deny    []DenyRule
 	exclude []string
 }
 
-func (s *chanSource) StreamEvents(ctx context.Context, types []tetragonpb.EventType, exclude []string, deliver func([]byte) bool) error {
+func (s *chanSource) StreamEvents(ctx context.Context, types []tetragonpb.EventType, deny []DenyRule, exclude []string, deliver func([]byte) bool) error {
 	s.mu.Lock()
 	s.calls++
 	s.types = types
+	s.deny = deny
 	s.exclude = exclude
 	s.mu.Unlock()
 	for {

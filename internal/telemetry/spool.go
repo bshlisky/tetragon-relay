@@ -139,7 +139,25 @@ type Spool struct {
 	// mu, which is held across compression, fsyncs and overflow.
 	pubSeq     atomic.Uint64
 	pubBacklog atomic.Int64
+	// tpEpoch is telemetry_policy_epoch for every header written from
+	// now on (SetTelemetryPolicyEpoch; ADR 0039 section 11).
+	tpEpoch atomic.Uint64
 }
+
+// SetTelemetryPolicyEpoch sets the telemetry_policy_epoch of the batches
+// appended after it returns. The builder calls it between batches, after
+// flushing everything built under the previous policy. Tampered mode
+// (ADR 0038) runs the built-in default only: a nonzero epoch is ignored
+// there, and the pipeline refuses such a policy before this point.
+func (s *Spool) SetTelemetryPolicyEpoch(e uint64) {
+	if s.cfg.Tampered {
+		return
+	}
+	s.tpEpoch.Store(e)
+}
+
+// Tampered reports whether the spool runs in tampered mode.
+func (s *Spool) Tampered() bool { return s.cfg.Tampered }
 
 // unlock publishes the heartbeat's view and releases mu. Every holder of
 // mu releases it through unlock.
@@ -470,6 +488,7 @@ func (s *Spool) appendLocked(kind, class string, count uint64, first, last int64
 		HostUUID: s.cfg.HostUUID, BootID: s.cfg.BootID, ChainID: s.chain, Seq: s.seq + 1, PrevHash: s.prev,
 		Kind: kind, Class: class, Count: count, FirstTS: first, LastTS: last,
 		AgentVersion: s.cfg.AgentVersion, Epochs: s.cfg.Epochs(), PayloadSHA256: sha256Sum(payload),
+		TelemetryPolicyEpoch: s.tpEpoch.Load(),
 	}
 	if h.Epochs == nil {
 		h.Epochs = map[string]uint64{}

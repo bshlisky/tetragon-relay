@@ -11,6 +11,7 @@ package telemetry
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,13 +23,14 @@ import (
 	tetragonpb "github.com/bshlisky/tetragon-relay/third_party/tetragon/v1.8.0/api/v1/tetragon"
 )
 
-// EventSource is Tetragon's GetEvents with an allow-list (cmd/relayd adapts
-// tetra.Client.StreamEvents to it). Each response is delivered as its
-// undecoded wire bytes, which the pipeline then owns. deliver may block.
-// excludeFields are field paths Tetragon is asked not to send
-// (GetEventsRequest.field_filters, EXCLUDE): a saving, not a redaction.
+// EventSource is Tetragon's GetEvents with an allow-list and a deny-list
+// (cmd/relayd adapts tetra.Client.StreamEventsFiltered to it). Each
+// response is delivered as its undecoded wire bytes, which the pipeline
+// then owns. deliver may block. excludeFields are field paths Tetragon is
+// asked not to send (GetEventsRequest.field_filters, EXCLUDE): a saving,
+// not a redaction. deny is the telemetry policy's deny_list (E1.4).
 type EventSource interface {
-	StreamEvents(ctx context.Context, eventTypes []tetragonpb.EventType, excludeFields []string, deliver func(raw []byte) bool) error
+	StreamEvents(ctx context.Context, eventTypes []tetragonpb.EventType, deny []DenyRule, excludeFields []string, deliver func(raw []byte) bool) error
 }
 
 // ExcludedFields are the fields telemetry asks Tetragon not to send (step
@@ -147,7 +149,16 @@ type Pipeline struct {
 	rate  rateMeter
 	// admitRate is cfg.MaxEventRate; the benchmark sets it to +Inf.
 	admitRate float64
-	rw        *wireRewriter
+	// pol is the telemetry policy in force (SetPolicy). Ingest opens
+	// each stream with it; the builder switches to a new one between
+	// batches.
+	pol atomic.Pointer[Policy]
+	// streamMu orders SetPolicy against ingest opening a stream, so a new
+	// policy always either is seen by the stream being opened or cancels
+	// it.
+	streamMu      sync.Mutex
+	streamCancel  context.CancelFunc
+	policyRestart atomic.Bool
 	// counters
 	rateLimited     atomic.Uint64
 	malformed       atomic.Uint64
@@ -159,6 +170,7 @@ type Pipeline struct {
 	unsignalled     atomic.Uint64
 	spooledEvents   atomic.Uint64 // events added to batches (D2's rate)
 	protocolErrors  atomic.Uint64
+	policyFiltered  atomic.Uint64
 }
 
 // New validates cfg and returns a Pipeline.
@@ -187,7 +199,15 @@ func New(cfg Config) (*Pipeline, error) {
 	if cfg.DialTimeout <= 0 {
 		cfg.DialTimeout = defaultDialTimeout
 	}
-	rw, err := newWireRewriter(cfg.Redactor)
+	names := make([]string, 0, len(cfg.EventTypes))
+	for _, t := range cfg.EventTypes {
+		n, ok := eventTypeName(t)
+		if !ok {
+			return nil, fmt.Errorf("telemetry: unsupported event type %v", t)
+		}
+		names = append(names, n)
+	}
+	pol, err := newPolicy(PolicySpec{EventTypes: names}, cfg.Redactor)
 	if err != nil {
 		return nil, err
 	}
@@ -198,8 +218,46 @@ func New(cfg Config) (*Pipeline, error) {
 	if cfg.LossInterval <= 0 {
 		cfg.LossInterval = limits.TelemetryLossInterval
 	}
-	return &Pipeline{cfg: cfg, h: h, admitRate: float64(cfg.MaxEventRate), rw: rw, pair: newExecPairing()}, nil
+	p := &Pipeline{cfg: cfg, h: h, admitRate: float64(cfg.MaxEventRate), pair: newExecPairing()}
+	p.pol.Store(pol)
+	return p, nil
 }
+
+func eventTypeName(t tetragonpb.EventType) (string, bool) {
+	for n, v := range EventTypeNames {
+		if v == t {
+			return n, true
+		}
+	}
+	return "", false
+}
+
+// SetPolicy puts pol in force (ADR 0039 section 11). Ingest reopens its
+// GetEvents stream with pol's allow- and deny-lists, and the builder
+// flushes the batches it is building under the old policy before it
+// handles any event under pol: every batch is built under exactly one
+// policy, and its header carries that policy's epoch. Events the old
+// stream had already queued are handled under pol (its allow-list and
+// redaction apply to them).
+func (p *Pipeline) SetPolicy(pol *Policy) error {
+	if pol == nil {
+		return fmt.Errorf("telemetry: SetPolicy(nil)")
+	}
+	if p.cfg.Spool.Tampered() && pol.epoch != 0 {
+		return fmt.Errorf("telemetry: tampered mode runs the built-in default only")
+	}
+	p.streamMu.Lock()
+	defer p.streamMu.Unlock()
+	p.pol.Store(pol)
+	if p.streamCancel != nil {
+		p.policyRestart.Store(true)
+		p.streamCancel()
+	}
+	return nil
+}
+
+// PolicyEpoch is the epoch of the policy in force.
+func (p *Pipeline) PolicyEpoch() uint64 { return p.pol.Load().epoch }
 
 // HeartbeatStats is the heartbeat's view (Heartbeat.telemetry_last_seq and
 // telemetry_backlog).
@@ -232,6 +290,9 @@ func (p *Pipeline) Counters() map[string]uint64 {
 		// A lower bound on exec events Tetragon dropped without a signal
 		// (F2), declared in tetragon_unsignalled dropped records.
 		"tetragon_unsignalled_at_least": p.unsignalled.Load(),
+		// Events of a type the policy in force does not allow, queued by
+		// the stream of an older policy (SetPolicy).
+		"policy_filtered_events": p.policyFiltered.Load(),
 	}
 }
 
@@ -278,13 +339,20 @@ func (p *Pipeline) ingest(ctx context.Context) {
 		started := p.cfg.Clock()
 		// F2: a new stream pairs only what it sees itself.
 		p.pair.reset(started.UnixNano())
+		streamCtx, cancel := context.WithCancel(ctx)
+		p.streamMu.Lock()
+		pol := p.pol.Load()
+		p.streamCancel = cancel
+		p.streamMu.Unlock()
 		res := make(chan error, 1)
 		go func() {
-			res <- p.cfg.Source.StreamEvents(ctx, p.cfg.EventTypes, ExcludedFields, func(raw []byte) bool {
+			res <- p.cfg.Source.StreamEvents(streamCtx, pol.types, pol.deny, ExcludedFields, func(raw []byte) bool {
 				if peekAdmit(raw) == admitOther {
 					// Before admission: an exec relayd rate-limits is
 					// still seen, never counted as Tetragon's loss.
-					p.pair.observe(raw)
+					if pol.pairing {
+						p.pair.observe(raw)
+					}
 					if now := p.cfg.Clock(); !bucket.allow(now) {
 						p.rateLimited.Add(1)
 						p.drops.add(now.UnixNano())
@@ -306,8 +374,19 @@ func (p *Pipeline) ingest(ctx context.Context) {
 			}
 		}
 		tick.Stop()
+		p.streamMu.Lock()
+		p.streamCancel = nil
+		p.streamMu.Unlock()
+		cancel()
 		if ctx.Err() != nil {
 			return
+		}
+		if p.policyRestart.Swap(false) {
+			// SetPolicy ended the stream: reopen at once with the new
+			// allow- and deny-lists, no backoff.
+			p.cfg.Auditor.Record("telemetry_policy_stream_reopened", fmt.Sprintf("GetEvents reopened for telemetry policy epoch %d: event types %v, %d deny rule(s)", p.pol.Load().epoch, p.pol.Load().names, len(p.pol.Load().deny)), nil)
+			backoff = p.cfg.BackoffMin
+			continue
 		}
 		p.cfg.Auditor.Record("telemetry_ingest_stream_ended", "Tetragon GetEvents stream ended; reconnecting", err)
 		if p.cfg.Clock().Sub(started) > p.cfg.BackoffMax {
@@ -350,6 +429,8 @@ func (p *Pipeline) build(ctx context.Context) {
 	defer tick.Stop()
 	var scratch []byte
 	var lastDecl, lastAudit time.Time
+	pol := p.pol.Load()
+	p.cfg.Spool.SetTelemetryPolicyEpoch(pol.epoch)
 	lastLoss := p.cfg.Clock()
 	declareLoss := func(now time.Time) {
 		missing, received := p.pair.take()
@@ -388,7 +469,7 @@ func (p *Pipeline) build(ctx context.Context) {
 		// re-encoded (step 7b D1, wire.go).
 		var meta wireMeta
 		var err error
-		scratch, meta, err = p.rw.rewrite(scratch[:0], raw)
+		scratch, meta, err = pol.rw.rewrite(scratch[:0], raw)
 		if err != nil {
 			p.malformed.Add(1)
 			return
@@ -404,6 +485,13 @@ func (p *Pipeline) build(ctx context.Context) {
 		class, ok := classOfField(meta.event)
 		if !ok {
 			p.unclassified.Add(1)
+			return
+		}
+		// A non_security event of a type the policy in force no longer
+		// allows was queued by an older policy's stream. A security event
+		// Tetragon delivered is never dropped here.
+		if class == batch.ClassNonSecurity && !pol.allowed[meta.event] {
+			p.policyFiltered.Add(1)
 			return
 		}
 		if meta.unknown > 0 {
@@ -435,14 +523,36 @@ func (p *Pipeline) build(ctx context.Context) {
 			flush(b)
 		}
 	}
+	// switchPolicy applies a policy SetPolicy stored, between batches:
+	// everything built under the old one is spooled first, with the old
+	// epoch.
+	switchPolicy := func() {
+		np := p.pol.Load()
+		if np == pol {
+			return
+		}
+		now := p.cfg.Clock()
+		flush(&cur[0])
+		flush(&cur[1])
+		declare(now)
+		if pol.pairing {
+			declareLoss(now)
+			lastLoss = now
+		}
+		p.cfg.Spool.SetTelemetryPolicyEpoch(np.epoch)
+		p.cfg.Auditor.Record("telemetry_policy_applied", fmt.Sprintf("telemetry policy epoch %d in force from the next batch (was %d): event types %v, %d deny rule(s), loss estimate %t", np.epoch, pol.epoch, np.names, len(np.deny), np.pairing), nil)
+		pol = np
+	}
 	var spare [][]byte
 	for {
+		switchPolicy()
 		select {
 		case <-ctx.Done():
 			// step-07b-decisions-3.md F3: drain what ingest already
 			// queued before the final flush, so admitted events are
 			// spooled rather than lost at shutdown (take does not wait out
 			// its delay once ctx is done).
+			switchPolicy()
 			evs := p.h.take(ctx, spare)
 			for _, raw := range evs {
 				handle(raw)
@@ -451,9 +561,15 @@ func (p *Pipeline) build(ctx context.Context) {
 			flush(&cur[0])
 			flush(&cur[1])
 			declare(p.cfg.Clock())
-			declareLoss(p.cfg.Clock())
+			if pol.pairing {
+				declareLoss(p.cfg.Clock())
+			}
 			return
 		case <-p.h.ready():
+			// Checked again here: a policy stored while select waited
+			// must apply to these events (the new stream's events can
+			// only follow its Store).
+			switchPolicy()
 			evs := p.h.take(ctx, spare)
 			for _, raw := range evs {
 				handle(raw)
@@ -468,7 +584,9 @@ func (p *Pipeline) build(ctx context.Context) {
 				declare(now)
 			}
 			if now.Sub(lastLoss) >= p.cfg.LossInterval {
-				declareLoss(now)
+				if pol.pairing {
+					declareLoss(now)
+				}
 				lastLoss = now
 			}
 			for i := range cur {

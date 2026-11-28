@@ -143,7 +143,9 @@ func TestPipeline_DeclaresUnsignalledLoss(t *testing.T) {
 	type loss struct{ m, r uint64 }
 	losses := make(chan loss, 4)
 	p, err := New(Config{
-		Source: src, EventTypes: []tetragonpb.EventType{tetragonpb.EventType_PROCESS_EXEC}, Redactor: red, Spool: s, Dialer: col,
+		// Exec and exit both allowed: the estimate needs both (ADR 0039
+		// section 11).
+		Source: src, EventTypes: []tetragonpb.EventType{tetragonpb.EventType_PROCESS_EXEC, tetragonpb.EventType_PROCESS_EXIT}, Redactor: red, Spool: s, Dialer: col,
 		BatchMaxEvents: 100, BatchMaxAge: 50 * time.Millisecond, MaxEventRate: limits.MaxCollectorEventRate, Clock: time.Now,
 		Auditor: cfg.Auditor, Liveness: &fakeLiveness{}, BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 		LossInterval: 100 * time.Millisecond,
