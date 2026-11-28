@@ -2,9 +2,10 @@
 
 ## Status
 
-Proposed (docs/prompts/step-07a.md Part T, "Design decisions already made"; the four
-refinements in Decision 4 were confirmed by the architect at the start of step 7a).
-Amends architecture doc 8.10 and 10.1.
+Accepted (step-07b-decisions-4.md: "Part S ... then T-S7. ADR 0039 Accepted"; T-S7
+passed on `a907d37`, run 46185738077). Proposed in docs/prompts/step-07a.md Part T
+("Design decisions already made"; the four refinements in Decision 4 were confirmed by
+the architect at the start of step 7a). Amends architecture doc 8.10, 10.1 and 10.5.
 
 ## Context
 
@@ -361,7 +362,21 @@ internal/telemetry (`TestPipeline_SetPolicy_BetweenBatches`: epoch-0 batches kee
 old events, epoch-3 batches carry no exec and the new pattern redacted, the stream
 reopened with the new lists), internal/agent (APPLIED, replay `REJECTED_EPOCH`,
 guardrail, prepare/persist/commit order, SUPERSEDED, tampered) and E3 T-S7 (step 7b
-report, section S5.14).
+report, section S5.14). T-S7 on `a907d37` (run 46185738077):
+
+```
+TelemetryPolicyResult status=APPLIED epoch=1 ... event types [process_exit process_kprobe process_tracepoint process_uprobe process_lsm], 1 added pattern(s), 0 deny rule(s)
+TelemetryPolicyResult status=REJECTED_EPOCH epoch=0 ... REJECTED_EPOCH: epoch not greater than current
+TelemetryPolicyResult status=REJECTED_GUARDRAIL epoch=0 ... guardrail rejection: event_types must keep process_kprobe
+T-S7 before restart: batches0=9 exec0=46 kprobe0=32 batches1=6 exec1=0 kprobe1=22 kprobe1_redacted=19
+T-S7 chain: telemetry_policy_epochs=map[0:9 1:6]
+StateReport epochs OK: map[e3-scope:5 telemetry:1]
+T-S7 after restart: batches0=9 exec0=46 kprobe0=32 batches1=13 exec1=0 kprobe1=68 kprobe1_redacted=26
+```
+
+S13 in the same run: `TelemetryPolicyResult status=REJECTED_TAMPERED`.
+`TestIntegration_DenyList` (integration job): `exec denied=0 exit denied=10 exec kept=10
+exit kept=10`.
 
 ## Consequences
 
