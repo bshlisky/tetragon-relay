@@ -79,7 +79,10 @@ func BenchmarkPipeline5k(b *testing.B) {
 	src := &bytesSource{corpus: corpus, n: b.N}
 	col := &memCollector{discard: true}
 	p, _ := New(Config{
-		Source: src, EventTypes: []tetragonpb.EventType{1}, Redactor: red, Spool: s, Dialer: col,
+		// Every type the corpus carries, as relay.yaml's default does: the
+		// builder drops a non_security event of a type the policy in force
+		// does not allow (ADR 0039 section 11).
+		Source: src, EventTypes: allEventTypes(), Redactor: red, Spool: s, Dialer: col,
 		BatchMaxEvents: 2000, BatchMaxAge: 2 * time.Second, MaxEventRate: limits.MaxCollectorEventRate, Clock: time.Now, Auditor: cfg.Auditor, Liveness: &fakeLiveness{},
 	})
 	// The benchmark measures the cost of admitted events: no budget.
@@ -349,4 +352,12 @@ func BenchmarkCompressOptions(b *testing.B) {
 			})
 		}
 	}
+}
+
+func allEventTypes() []tetragonpb.EventType {
+	out := make([]tetragonpb.EventType, 0, len(EventTypeNames))
+	for _, t := range EventTypeNames {
+		out = append(out, t)
+	}
+	return out
 }
