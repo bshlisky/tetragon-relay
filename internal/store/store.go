@@ -220,6 +220,12 @@ func (s *Store) loadAndValidateIndex(raw []byte) (indexPayload, error) {
 		}
 		referenced[idx.Payload.TrustRoot.BlobDigest] = struct{}{}
 	}
+	if tp := idx.Payload.TelemetryPolicy; tp != nil {
+		if _, berr := s.readBlob(tp.BlobDigest); berr != nil {
+			return indexPayload{}, fmt.Errorf("store: telemetry policy blob: %w", berr)
+		}
+		referenced[tp.BlobDigest] = struct{}{}
+	}
 	if total := s.totalReferencedBlobBytes(referenced); total > limits.MaxStoreTotalBlobBytes {
 		return indexPayload{}, fmt.Errorf("%w: referenced blobs total %d bytes, max %d", ErrLimitExceeded, total, limits.MaxStoreTotalBlobBytes)
 	}
@@ -286,6 +292,9 @@ func (s *Store) commitLocked(next indexPayload) error {
 	}
 	for _, e := range next.TrustRootHistory {
 		referenced[e.BlobDigest] = struct{}{}
+	}
+	if next.TelemetryPolicy != nil {
+		referenced[next.TelemetryPolicy.BlobDigest] = struct{}{}
 	}
 	s.gcBlobs(referenced)
 	return nil
@@ -389,6 +398,7 @@ func (s *Store) cloneCommitted() indexPayload {
 		TrustRoot:        s.committed.TrustRoot,
 		TrustRootHistory: make(map[uint64]trustRootEntry, len(s.committed.TrustRootHistory)),
 		Revoked:          s.committed.Revoked,
+		TelemetryPolicy:  s.committed.TelemetryPolicy,
 	}
 	for k, v := range s.committed.Epochs {
 		next.Epochs[k] = v
@@ -484,6 +494,9 @@ func (s *Store) RecordEpoch(scope string, epoch uint64) error {
 	defer s.mu.Unlock()
 	if err := s.preflightLocked(); err != nil {
 		return err
+	}
+	if scope == limits.TelemetryScope {
+		return fmt.Errorf("store: the telemetry scope's epoch moves only with CommitTelemetryPolicy")
 	}
 	if cur, ok := s.committed.Epochs[scope]; ok && epoch <= cur {
 		return fmt.Errorf("store: epoch %d for scope %q is not greater than persisted %d", epoch, scope, cur)

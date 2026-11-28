@@ -723,3 +723,23 @@ func TestVerifyIndexLimits_RevokedMarker(t *testing.T) {
 		t.Fatalf("valid marker: %v", err)
 	}
 }
+
+// verifyIndexLimits: the telemetry policy entry and the telemetry scope's
+// epoch must agree (ADR 0039 section 11).
+func TestVerifyIndexLimits_TelemetryPolicyConsistency(t *testing.T) {
+	cases := map[string]indexPayload{
+		"epoch without policy":  {Epochs: map[string]uint64{"telemetry": 2}},
+		"policy without epoch":  {Epochs: map[string]uint64{}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}},
+		"policy epoch mismatch": {Epochs: map[string]uint64{"telemetry": 3}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}},
+		"policy at epoch zero":  {Epochs: map[string]uint64{"telemetry": 0}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x"}},
+	}
+	for name, p := range cases {
+		if err := verifyIndexLimits(p); !errors.Is(err, ErrTampered) {
+			t.Errorf("%s: err = %v, want ErrTampered", name, err)
+		}
+	}
+	ok := indexPayload{Epochs: map[string]uint64{"telemetry": 2}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}}
+	if err := verifyIndexLimits(ok); err != nil {
+		t.Fatal(err)
+	}
+}

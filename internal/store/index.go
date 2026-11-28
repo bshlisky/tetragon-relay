@@ -37,6 +37,14 @@ type trustRootEntry struct {
 	BlobDigest string `json:"blob_digest"`
 }
 
+// telemetryPolicyEntry references the applied signed telemetry policy's
+// raw DSSE envelope (ADR 0039 section 11). Epoch always equals
+// Epochs[limits.TelemetryScope]; a mismatch is tamper.
+type telemetryPolicyEntry struct {
+	BlobDigest string `json:"blob_digest"`
+	Epoch      uint64 `json:"epoch"`
+}
+
 // revokedMarker is the persisted REVOKED state (ADR 0035): set once on
 // Terminate{REVOKED}, cleared only by operator re-enrollment.
 type revokedMarker struct {
@@ -69,6 +77,10 @@ type indexPayload struct {
 	// Revoked, if set, means the controller revoked this host (ADR 0035).
 	// It is part of the HMAC-covered payload like every other field.
 	Revoked *revokedMarker `json:"revoked,omitempty"`
+	// TelemetryPolicy, if set, is the applied signed telemetry policy.
+	// Absent (omitempty) leaves the canonical bytes of an index written
+	// before step 7b Part S unchanged, so its HMAC still verifies.
+	TelemetryPolicy *telemetryPolicyEntry `json:"telemetry_policy,omitempty"`
 }
 
 // indexFile is the on-disk shape of the index file: the payload plus its
@@ -91,6 +103,7 @@ func canonicalPayloadBytes(p indexPayload) ([]byte, error) {
 		TrustRoot:        p.TrustRoot,
 		TrustRootHistory: p.TrustRootHistory,
 		Revoked:          p.Revoked,
+		TelemetryPolicy:  p.TelemetryPolicy,
 	}
 	if p.History != nil {
 		sorted.History = make(map[string][]string, len(p.History))
@@ -136,6 +149,13 @@ func verifyIndexLimits(p indexPayload) error {
 		if len(p.Revoked.Reason) > limits.MaxRevokedReasonBytes {
 			return fmt.Errorf("%w: revoked reason is %d bytes, max %d", ErrLimitExceeded, len(p.Revoked.Reason), limits.MaxRevokedReasonBytes)
 		}
+	}
+	if tp := p.TelemetryPolicy; tp != nil {
+		if cur, ok := p.Epochs[limits.TelemetryScope]; !ok || cur != tp.Epoch || tp.Epoch == 0 {
+			return fmt.Errorf("%w: telemetry policy epoch %d does not match the telemetry scope's epoch", ErrTampered, tp.Epoch)
+		}
+	} else if _, ok := p.Epochs[limits.TelemetryScope]; ok {
+		return fmt.Errorf("%w: a telemetry epoch with no telemetry policy", ErrTampered)
 	}
 	if len(p.LKG) > limits.MaxStoreDomains {
 		return fmt.Errorf("%w: %d LKG domains, max %d", ErrLimitExceeded, len(p.LKG), limits.MaxStoreDomains)

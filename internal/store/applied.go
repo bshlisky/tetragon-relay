@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/bshlisky/tetragon-relay/internal/apply"
+	"github.com/bshlisky/tetragon-relay/internal/limits"
 )
 
 // AppliedCommit is everything a successful (APPLIED) bundle apply
@@ -43,6 +44,9 @@ func (s *Store) CommitApplied(c AppliedCommit) error {
 	}
 	if c.Domain == "" || c.Scope == "" {
 		return fmt.Errorf("store: CommitApplied: domain and scope must be set")
+	}
+	if c.Scope == limits.TelemetryScope {
+		return fmt.Errorf("store: CommitApplied: the telemetry scope is reserved")
 	}
 	if c.Set.Mode != "monitor" && len(c.MonitorNames) > 0 {
 		return fmt.Errorf("store: CommitApplied: monitor names given for a %q-mode set", c.Set.Mode)
