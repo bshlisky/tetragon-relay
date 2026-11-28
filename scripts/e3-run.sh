@@ -885,6 +885,8 @@ start_collector() {
 }
 
 stop_collector() {
+	# coll_pid is unset when no collector ran yet (E3_SCENARIOS=p5).
+	[ -n "${coll_pid:-}" ] || return 0
 	kill "${coll_pid}" 2>/dev/null || true
 	wait "${coll_pid}" 2>/dev/null || true
 }
@@ -1361,34 +1363,59 @@ unit_cpu_stat() {
 #   - if the monitor bundle was APPLIED: the canary runs (rc 0) and its
 #     kprobe event (security) is delivered.
 # Runs after P4-RSS (unit and collector stopped).
+#
+# P5_CASES (step-07b-decisions-4.md G3): "enforce" (the default; ci, every
+# push) sends only the enforce bundle; "monitor" (the nightly) only the
+# monitor bundle; "both" sends both, monitor first. With only the monitor
+# case there is no admin-path shell and no enforce expectation.
 # ---------------------------------------------------------------------
+P5_CASES=${P5_CASES:-enforce}
 P5_WORKERS=${P5_WORKERS:-4}
 P5_MAX_SECS=${P5_MAX_SECS:-1800} # killed when the controller is done
 scenario_p5() {
-	log "P5-CONTROL-UNDER-LOAD: monitor and enforce bundles during a ${P5_WORKERS}-worker exec flood"
+	log "P5-CONTROL-UNDER-LOAD: P5_CASES=${P5_CASES} during a ${P5_WORKERS}-worker exec flood"
 	write_dropins "e3.conf=$(e3_dropin)"
 	ok=true
 	local store=${COLLECTOR_DIR}/p5.jsonl counts=/tmp/e3-p5-counts pid t0 t1 u0 u1 th0 th1 tu0 tu1 gen n rc
-	local go_file=/tmp/e3-p5-go fifo=/tmp/e3-p5-fifo trigger_pid trigger_rc=0 sat
+	local go_file=/tmp/e3-p5-go fifo=/tmp/e3-p5-fifo trigger_pid="" trigger_rc=0 sat
+	local mon_idx=0 enf_idx=0 overall=900s
+	local -a bundles=()
+	case "${P5_CASES}" in
+	enforce) enf_idx=1 ;;
+	monitor) mon_idx=1 ;;
+	both) mon_idx=1 enf_idx=2 overall=1600s ;;
+	*)
+		echo "P5_CASES=${P5_CASES}: want enforce, monitor or both" >&2
+		record_result P5-CONTROL-UNDER-LOAD FAIL
+		return
+		;;
+	esac
 	stop_collector
 	rm -f "${store}" "${go_file}" "${fifo}"
 	sudo find "${SPOOL_DIR}" -mindepth 1 -delete
-	sudo install -o root -g root -m 0755 /usr/bin/bash "${CANARY}"
-	canary_policy e3-canary "${CANARY}" >"${BUNDLE_DIR}/e3-canary.yaml"
-	sign_bundle "${BUNDLE_DIR}/p5-monitor.json" "${E3_KEYS}/v3/targets.key" 7 monitor "e3-canary=${BUNDLE_DIR}/e3-canary.yaml" || ok=false
-	# The enforce case's admin-path process, as in S12: builtins only
-	# until the go file exists, then an exec the enforce policy kills.
-	mkfifo "${fifo}"
-	/usr/bin/bash -c "exec 9<>'${fifo}'; until [ -e '${go_file}' ]; do read -r -t 1 -u 9 _ || :; done; /usr/bin/true; /usr/bin/true" &
-	trigger_pid=$!
-	admin_kill_policy "${trigger_pid}" >"${BUNDLE_DIR}/e3-p5-admin-kill.yaml"
-	sign_bundle "${BUNDLE_DIR}/p5-enforce.json" "${E3_KEYS}/v3/targets.key" 8 enforce "e3-admin-kill=${BUNDLE_DIR}/e3-p5-admin-kill.yaml" || ok=false
+	if [ "${mon_idx}" != 0 ]; then
+		sudo install -o root -g root -m 0755 /usr/bin/bash "${CANARY}"
+		canary_policy e3-canary "${CANARY}" >"${BUNDLE_DIR}/e3-canary.yaml"
+		sign_bundle "${BUNDLE_DIR}/p5-monitor.json" "${E3_KEYS}/v3/targets.key" 7 monitor "e3-canary=${BUNDLE_DIR}/e3-canary.yaml" || ok=false
+		bundles+=(--bundle "${BUNDLE_DIR}/p5-monitor.json" --expect 'APPLIED|ROLLED_BACK_UNVERIFIABLE')
+	fi
+	if [ "${enf_idx}" != 0 ]; then
+		# The enforce case's admin-path process, as in S12: builtins only
+		# until the go file exists, then an exec the enforce policy kills.
+		# e3-admin-kill is in the monitor history from S12 (G5).
+		mkfifo "${fifo}"
+		/usr/bin/bash -c "exec 9<>'${fifo}'; until [ -e '${go_file}' ]; do read -r -t 1 -u 9 _ || :; done; /usr/bin/true; /usr/bin/true" &
+		trigger_pid=$!
+		admin_kill_policy "${trigger_pid}" >"${BUNDLE_DIR}/e3-p5-admin-kill.yaml"
+		sign_bundle "${BUNDLE_DIR}/p5-enforce.json" "${E3_KEYS}/v3/targets.key" 8 enforce "e3-admin-kill=${BUNDLE_DIR}/e3-p5-admin-kill.yaml" || ok=false
+		bundles+=(--bundle "${BUNDLE_DIR}/p5-enforce.json" --expect 'ROLLED_BACK|ROLLED_BACK_UNVERIFIABLE')
+	fi
 	start_collector p5 "${store}"
-	# Bundle 1 goes out 30 s after the connection, with the flood running.
-	start_controller p5 --mode bundles --overall-timeout 1600s --apply-timeout 720s \
+	# The first bundle goes out 30 s after the connection, with the flood
+	# running.
+	start_controller p5 --mode bundles --overall-timeout "${overall}" --apply-timeout 720s \
 		--bundle-delay 30s --max-heartbeat-gap 20s --min-heartbeats-during-apply 2 \
-		--bundle "${BUNDLE_DIR}/p5-monitor.json" --expect 'APPLIED|ROLLED_BACK_UNVERIFIABLE' \
-		--bundle "${BUNDLE_DIR}/p5-enforce.json" --expect 'ROLLED_BACK|ROLLED_BACK_UNVERIFIABLE'
+		"${bundles[@]}"
 	SCENARIO_SINCE=$(date '+%Y-%m-%d %H:%M:%S')
 	start_unit || ok=false
 	sleep 3
@@ -1399,30 +1426,32 @@ scenario_p5() {
 	t0=$(date +%s.%N)
 	flood_pids=()
 	flood "${P5_MAX_SECS}" "${P5_WORKERS}" "${counts}"
-	# The enforce bundle's health window: trigger the admin-path kill 35 s
-	# after it was sent (S12's timing: the policy is loaded by then).
-	# Bundle 2 follows bundle 1's window, which may extend to 600 s
-	# (ADR 0042): wait up to 900 s for it (run 46149776060 waited only
-	# 300 s and triggered before the enforce policy was loaded).
-	for _ in $(seq 1 900); do
-		grep -q 'sent bundle 2' /tmp/e3controller-p5.log && break
-		sleep 1
-	done
-	grep -q 'sent bundle 2' /tmp/e3controller-p5.log || echo "P5: bundle 2 was never sent" >&2
-	sleep 35
-	touch "${go_file}"
-	wait "${trigger_pid}" || trigger_rc=$?
-	echo "P5 admin-path shell exit status: ${trigger_rc} (137 = SIGKILL)"
-	[ "${trigger_rc}" = 137 ] || { echo "the admin-path shell was not killed under load" >&2; ok=false; }
+	if [ "${enf_idx}" != 0 ]; then
+		# The enforce bundle's health window: trigger the admin-path kill
+		# 35 s after it was sent (S12's timing: the policy is loaded by
+		# then). With both cases it follows the monitor window, which may
+		# extend to 600 s (ADR 0042): wait up to 900 s for it (run
+		# 46149776060 waited only 300 s and triggered too early).
+		for _ in $(seq 1 900); do
+			grep -q "sent bundle ${enf_idx}" /tmp/e3controller-p5.log && break
+			sleep 1
+		done
+		grep -q "sent bundle ${enf_idx}" /tmp/e3controller-p5.log || echo "P5: the enforce bundle was never sent" >&2
+		sleep 35
+		touch "${go_file}"
+		wait "${trigger_pid}" || trigger_rc=$?
+		echo "P5 admin-path shell exit status: ${trigger_rc} (137 = SIGKILL)"
+		[ "${trigger_rc}" = 137 ] || { echo "the admin-path shell was not killed under load" >&2; ok=false; }
+	fi
 	wait "${ctrl_pid}" || ok=false
 	cat /tmp/e3controller-p5.log
-	local st1 st2
-	st1=$(sed -n 's/.*bundle 1 OK: \([A-Z_]*\).*/\1/p' /tmp/e3controller-p5.log)
-	st2=$(sed -n 's/.*bundle 2 OK: \([A-Z_]*\).*/\1/p' /tmp/e3controller-p5.log)
+	local st1="" st2=""
+	[ "${mon_idx}" != 0 ] && st1=$(sed -n "s/.*bundle ${mon_idx} OK: \([A-Z_]*\).*/\1/p" /tmp/e3controller-p5.log)
+	[ "${enf_idx}" != 0 ] && st2=$(sed -n "s/.*bundle ${enf_idx} OK: \([A-Z_]*\).*/\1/p" /tmp/e3controller-p5.log)
 	echo "P5 outcome: monitor=${st1:-none} enforce=${st2:-none}"
 	[ "${st2}" = APPLIED ] && { echo "the enforce bundle was APPLIED under the flood" >&2; ok=false; }
 	if [ "${st1}" = APPLIED ]; then
-		# After the enforce rollback the monitor bundle is loaded again:
+		# The monitor bundle is loaded (again, after an enforce rollback):
 		# the canary's exec hook posts a kprobe event instead of killing it.
 		rc=$(run_canary)
 		echo "canary under the monitor bundle, during the flood: rc=${rc}"
@@ -1462,6 +1491,9 @@ scenario_p5() {
 		grep -qE "event .*ProcessKprobe binary=\"${CANARY}\"" <<<"${rep}" || { echo "the canary's kprobe event was not delivered" >&2; ok=false; }
 	fi
 	echo "P5 sentinel events in telemetry: $(grep -c 'ProcessKprobe .*/var/lib/tetragon-relay/sentinel/' <<<"${rep}" || true)"
+	# G1: security events Tetragon sent with no process binary (its event
+	# cache gave up on the process lookup, ADR 0042).
+	echo "P5 kprobe/lsm events in telemetry with an empty binary: $(grep -cE 'event .*Process(Kprobe|Lsm|Uprobe) binary=""' <<<"${rep}" || true) of $(grep -cE 'event .*Process(Kprobe|Lsm|Uprobe) ' <<<"${rep}" || true)"
 	journal=$(scenario_journal)
 	if grep -i 'watchdog timeout' <<<"${journal}"; then
 		echo "systemd watchdog timeout during the flood" >&2
@@ -1473,7 +1505,9 @@ scenario_p5() {
 	grep -q '"step":"health_window_stats"' <<<"${journal}" || { echo "no health_window_stats record" >&2; ok=false; }
 	case "${st2}" in
 	ROLLED_BACK)
-		grep '"step":"health_window_failed"' <<<"${journal}" | grep -q 'admin_path_enforcement_event' || { echo "ROLLED_BACK without an admin-path health-window failure" >&2; ok=false; }
+		# G1: an attribution-less kill from the enforce policy is an
+		# admin-path hit too.
+		grep '"step":"health_window_failed"' <<<"${journal}" | grep -qE 'admin_path_enforcement_event|unattributed_enforcement_event' || { echo "ROLLED_BACK without an admin-path health-window failure" >&2; ok=false; }
 		grep -q '"step":"rolled_back"' <<<"${journal}" || { echo "no rolled_back record in the journal" >&2; ok=false; }
 		;;
 	ROLLED_BACK_UNVERIFIABLE)
@@ -1631,6 +1665,19 @@ main() {
 	else
 		# C5: the two identity-free scenarios first, then testenroll,
 		# then the identity scenarios.
+		if [ "${E3_SCENARIOS:-all}" = p5 ]; then
+			# P5 alone (the nightly's monitor case, G3; one-off report-only
+			# runs, G1). S10 adopts the v3 root that signs P5's bundles,
+			# and S12 puts e3-admin-kill into the monitor history (G5).
+			if run_testenroll; then
+				scenario_s10
+				scenario_s12
+				scenario_p5
+			else
+				for s in S10 S12 P5-CONTROL-UNDER-LOAD; do record_result "${s}" FAIL; done
+			fi
+			print_summary_and_exit
+		fi
 		scenario_s1
 		scenario_s2
 		if run_testenroll; then
@@ -1663,6 +1710,12 @@ main() {
 		no_sigsys_in_job
 	fi
 
+	print_summary_and_exit
+}
+
+# The summary, also written to the job summary when GitHub provides one.
+# E3_REPORT_ONLY=1 always exits 0 (one-off measurement runs, G1).
+print_summary_and_exit() {
 	echo
 	echo "== E3 summary =="
 	fail=0
@@ -1672,6 +1725,16 @@ main() {
 		*:FAIL) fail=1 ;;
 		esac
 	done
+	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+		{
+			echo "### E3 (E3_SCENARIOS=${E3_SCENARIOS:-all}, P5_CASES=${P5_CASES})"
+			printf -- '- %s\n' "${RESULTS[@]}"
+		} >>"${GITHUB_STEP_SUMMARY}"
+	fi
+	if [ "${E3_REPORT_ONLY:-0}" = 1 ]; then
+		echo "E3_REPORT_ONLY=1: exit 0 (fail=${fail})"
+		exit 0
+	fi
 	exit "${fail}"
 }
 

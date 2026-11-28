@@ -84,3 +84,13 @@ jobs:
             internal/telemetry/chainverify/testdata/fuzz/**
           if-no-files-found: ignore
           retention-days: 30
+
+  # step-07b-decisions-4.md G3: P5's monitor case runs nightly (the enforce
+  # case runs on every push, in ci.yml). The E3 summary, P5's result
+  # included, goes to this run's job summary. If it fails, fixing it is the
+  # next session's first action.
+  e3-p5-monitor:
+    uses: ./.github/workflows/e3.yml
+    with:
+      p5_cases: monitor
+      scenarios: p5
