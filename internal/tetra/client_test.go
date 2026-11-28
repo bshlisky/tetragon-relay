@@ -364,3 +364,28 @@ func TestRawResponseCodec_RejectsWrongTypes(t *testing.T) {
 		t.Fatalf("Name = %q", c.Name())
 	}
 }
+
+func TestClient_StreamEventsFiltered_DenyList(t *testing.T) {
+	f := newFakeServer()
+	f.events = []*tetragonpb.GetEventsResponse{{Event: &tetragonpb.GetEventsResponse_ProcessExec{ProcessExec: &tetragonpb.ProcessExec{}}}}
+	c, cleanup := startFakeServer(t, f)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	types := []tetragonpb.EventType{tetragonpb.EventType_PROCESS_EXEC, tetragonpb.EventType_PROCESS_KPROBE}
+	deny := []DenyRule{{EventTypes: []tetragonpb.EventType{tetragonpb.EventType_PROCESS_EXEC}, BinaryRegex: []string{"^/usr/bin/true$"}}}
+	if err := c.StreamEventsFiltered(ctx, types, deny, nil, func([]byte) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	req := f.lastGetEvents
+	f.mu.Unlock()
+	want := []*tetragonpb.Filter{{EventSet: []tetragonpb.EventType{tetragonpb.EventType_PROCESS_EXEC}, BinaryRegex: []string{"^/usr/bin/true$"}}}
+	if len(req.GetDenyList()) != 1 || !proto.Equal(req.GetDenyList()[0], want[0]) {
+		t.Fatalf("deny_list = %v", req.GetDenyList())
+	}
+	// A rule with no event types would deny every type: refused.
+	if err := c.StreamEventsFiltered(ctx, types, []DenyRule{{BinaryRegex: []string{"x"}}}, nil, func([]byte) bool { return false }); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("empty deny rule: %v", err)
+	}
+}

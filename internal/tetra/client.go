@@ -345,11 +345,39 @@ func (c *Client) GetEvents(ctx context.Context, policyNames []string) (<-chan Ev
 // entry with action EXCLUDE (step 7b D1). The receiver must not rely on
 // it; it saves bytes, it is not a redaction.
 func (c *Client) StreamEvents(ctx context.Context, eventTypes []tetragonpb.EventType, excludeFields []string, deliver func(raw []byte) bool) error {
+	return c.StreamEventsFiltered(ctx, eventTypes, nil, excludeFields, deliver)
+}
+
+// DenyRule is one GetEventsRequest.deny_list filter as telemetry may send
+// it (step-07b-decisions-2.md E1.4): events of EventTypes whose
+// process.binary matches one of BinaryRegex (any binary if empty). Within
+// one Tetragon Filter every set field must match, so a rule can never
+// match an event type outside EventTypes.
+type DenyRule struct {
+	EventTypes  []tetragonpb.EventType
+	BinaryRegex []string
+}
+
+// StreamEventsFiltered is StreamEvents with a deny list (the signed
+// telemetry policy's deny_list, ADR 0039 section 11). A rule with no event
+// types is refused: it would deny every type, security events included.
+// Which types a rule may name is the telemetry policy guardrails' job; this
+// is the last check before the request is built.
+func (c *Client) StreamEventsFiltered(ctx context.Context, eventTypes []tetragonpb.EventType, deny []DenyRule, excludeFields []string, deliver func(raw []byte) bool) error {
 	if len(eventTypes) == 0 {
 		return fmt.Errorf("%w: StreamEvents: no event types", ErrProtocol)
 	}
 	req := &tetragonpb.GetEventsRequest{
 		AllowList: []*tetragonpb.Filter{{EventSet: append([]tetragonpb.EventType(nil), eventTypes...)}},
+	}
+	for _, d := range deny {
+		if len(d.EventTypes) == 0 {
+			return fmt.Errorf("%w: StreamEvents: a deny rule with no event types", ErrProtocol)
+		}
+		req.DenyList = append(req.DenyList, &tetragonpb.Filter{
+			EventSet:    append([]tetragonpb.EventType(nil), d.EventTypes...),
+			BinaryRegex: append([]string(nil), d.BinaryRegex...),
+		})
 	}
 	if len(excludeFields) > 0 {
 		req.FieldFilters = []*tetragonpb.FieldFilter{{
