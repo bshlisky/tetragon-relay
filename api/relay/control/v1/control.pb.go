@@ -159,6 +159,10 @@ const (
 	// arrived) exceeded 1 % of the exec and exit events received in an
 	// interval; a lower bound (step-07b-decisions-3.md F2).
 	Alert_TELEMETRY_LOSS Alert_Kind = 10
+	// The applied signed telemetry policy is past its expires. It keeps
+	// applying (it can only add to the built-ins) until a newer one
+	// arrives (step-07b-decisions.md D3).
+	Alert_TELEMETRY_POLICY_EXPIRED Alert_Kind = 11
 )
 
 // Enum value maps for Alert_Kind.
@@ -175,19 +179,21 @@ var (
 		8:  "HEALTH_UNVERIFIABLE",
 		9:  "TETRAGON_ENV_COLLECTION",
 		10: "TELEMETRY_LOSS",
+		11: "TELEMETRY_POLICY_EXPIRED",
 	}
 	Alert_Kind_value = map[string]int32{
-		"KIND_UNSPECIFIED":        0,
-		"DRIFT":                   1,
-		"TETRAGON_UNHEALTHY":      2,
-		"TRUST_EXPIRED":           3,
-		"TAMPER":                  4,
-		"GUARDRAIL_REJECT":        5,
-		"TRUST_UPDATE_REJECTED":   6,
-		"ROLLBACK_FAILED":         7,
-		"HEALTH_UNVERIFIABLE":     8,
-		"TETRAGON_ENV_COLLECTION": 9,
-		"TELEMETRY_LOSS":          10,
+		"KIND_UNSPECIFIED":         0,
+		"DRIFT":                    1,
+		"TETRAGON_UNHEALTHY":       2,
+		"TRUST_EXPIRED":            3,
+		"TAMPER":                   4,
+		"GUARDRAIL_REJECT":         5,
+		"TRUST_UPDATE_REJECTED":    6,
+		"ROLLBACK_FAILED":          7,
+		"HEALTH_UNVERIFIABLE":      8,
+		"TETRAGON_ENV_COLLECTION":  9,
+		"TELEMETRY_LOSS":           10,
+		"TELEMETRY_POLICY_EXPIRED": 11,
 	}
 )
 
@@ -270,7 +276,7 @@ func (x Terminate_Reason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Terminate_Reason.Descriptor instead.
 func (Terminate_Reason) EnumDescriptor() ([]byte, []int) {
-	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{14, 0}
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{16, 0}
 }
 
 type AgentMessage struct {
@@ -283,6 +289,7 @@ type AgentMessage struct {
 	//	*AgentMessage_ApplyResult
 	//	*AgentMessage_StateReport
 	//	*AgentMessage_Alert
+	//	*AgentMessage_TelemetryPolicyResult
 	Body          isAgentMessage_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -377,6 +384,15 @@ func (x *AgentMessage) GetAlert() *Alert {
 	return nil
 }
 
+func (x *AgentMessage) GetTelemetryPolicyResult() *TelemetryPolicyResult {
+	if x != nil {
+		if x, ok := x.Body.(*AgentMessage_TelemetryPolicyResult); ok {
+			return x.TelemetryPolicyResult
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Body interface {
 	isAgentMessage_Body()
 }
@@ -401,6 +417,11 @@ type AgentMessage_Alert struct {
 	Alert *Alert `protobuf:"bytes,14,opt,name=alert,proto3,oneof"`
 }
 
+type AgentMessage_TelemetryPolicyResult struct {
+	// The outcome of a TelemetryPolicy (ADR 0039 section 11).
+	TelemetryPolicyResult *TelemetryPolicyResult `protobuf:"bytes,15,opt,name=telemetry_policy_result,json=telemetryPolicyResult,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Body() {}
 
 func (*AgentMessage_Heartbeat) isAgentMessage_Body() {}
@@ -410,6 +431,8 @@ func (*AgentMessage_ApplyResult) isAgentMessage_Body() {}
 func (*AgentMessage_StateReport) isAgentMessage_Body() {}
 
 func (*AgentMessage_Alert) isAgentMessage_Body() {}
+
+func (*AgentMessage_TelemetryPolicyResult) isAgentMessage_Body() {}
 
 type ControllerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -422,6 +445,7 @@ type ControllerMessage struct {
 	//	*ControllerMessage_RotateIdentity
 	//	*ControllerMessage_TrustUpdate
 	//	*ControllerMessage_Terminate
+	//	*ControllerMessage_TelemetryPolicy
 	Body          isControllerMessage_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -525,6 +549,15 @@ func (x *ControllerMessage) GetTerminate() *Terminate {
 	return nil
 }
 
+func (x *ControllerMessage) GetTelemetryPolicy() *TelemetryPolicy {
+	if x != nil {
+		if x, ok := x.Body.(*ControllerMessage_TelemetryPolicy); ok {
+			return x.TelemetryPolicy
+		}
+	}
+	return nil
+}
+
 type isControllerMessage_Body interface {
 	isControllerMessage_Body()
 }
@@ -553,6 +586,12 @@ type ControllerMessage_Terminate struct {
 	Terminate *Terminate `protobuf:"bytes,15,opt,name=terminate,proto3,oneof"` // reason code; agent backs off
 }
 
+type ControllerMessage_TelemetryPolicy struct {
+	// Signed telemetry policy: event-type allow-list, extra redaction
+	// patterns and deny-list (ADR 0039 section 11).
+	TelemetryPolicy *TelemetryPolicy `protobuf:"bytes,16,opt,name=telemetry_policy,json=telemetryPolicy,proto3,oneof"`
+}
+
 func (*ControllerMessage_HelloAck) isControllerMessage_Body() {}
 
 func (*ControllerMessage_Bundle) isControllerMessage_Body() {}
@@ -564,6 +603,8 @@ func (*ControllerMessage_RotateIdentity) isControllerMessage_Body() {}
 func (*ControllerMessage_TrustUpdate) isControllerMessage_Body() {}
 
 func (*ControllerMessage_Terminate) isControllerMessage_Body() {}
+
+func (*ControllerMessage_TelemetryPolicy) isControllerMessage_Body() {}
 
 type Hello struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -1274,6 +1315,125 @@ func (x *PolicyBundle) GetEnvelope() []byte {
 	return nil
 }
 
+// A signed telemetry policy (ADR 0039 section 11): the raw DSSE envelope,
+// payloadType application/vnd.relay.telemetrypolicy.v1+json, signed by the
+// targets role, carried unmodified like PolicyBundle.envelope (<= 1 MiB).
+type TelemetryPolicy struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Envelope      []byte                 `protobuf:"bytes,1,opt,name=envelope,proto3" json:"envelope,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetryPolicy) Reset() {
+	*x = TelemetryPolicy{}
+	mi := &file_relay_control_v1_control_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetryPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetryPolicy) ProtoMessage() {}
+
+func (x *TelemetryPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_control_v1_control_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetryPolicy.ProtoReflect.Descriptor instead.
+func (*TelemetryPolicy) Descriptor() ([]byte, []int) {
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *TelemetryPolicy) GetEnvelope() []byte {
+	if x != nil {
+		return x.Envelope
+	}
+	return nil
+}
+
+// TelemetryPolicyResult reports what the agent did with a TelemetryPolicy.
+// status uses ApplyResult.Status: APPLIED, REJECTED_SIGNATURE,
+// REJECTED_TARGET, REJECTED_EPOCH, REJECTED_EXPIRED, REJECTED_SCHEMA,
+// REJECTED_GUARDRAIL, REJECTED_TAMPERED, SUPERSEDED or APPLY_FAILED.
+type TelemetryPolicyResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PolicyDigest  []byte                 `protobuf:"bytes,1,opt,name=policy_digest,json=policyDigest,proto3" json:"policy_digest,omitempty"` // sha256 of the envelope as received
+	Epoch         uint64                 `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`                                  // the policy's epoch, 0 if not parsed
+	Status        ApplyResult_Status     `protobuf:"varint,3,opt,name=status,proto3,enum=relay.control.v1.ApplyResult_Status" json:"status,omitempty"`
+	Detail        string                 `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"` // bounded 4 KiB, no secrets
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TelemetryPolicyResult) Reset() {
+	*x = TelemetryPolicyResult{}
+	mi := &file_relay_control_v1_control_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TelemetryPolicyResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TelemetryPolicyResult) ProtoMessage() {}
+
+func (x *TelemetryPolicyResult) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_control_v1_control_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TelemetryPolicyResult.ProtoReflect.Descriptor instead.
+func (*TelemetryPolicyResult) Descriptor() ([]byte, []int) {
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *TelemetryPolicyResult) GetPolicyDigest() []byte {
+	if x != nil {
+		return x.PolicyDigest
+	}
+	return nil
+}
+
+func (x *TelemetryPolicyResult) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *TelemetryPolicyResult) GetStatus() ApplyResult_Status {
+	if x != nil {
+		return x.Status
+	}
+	return ApplyResult_STATUS_UNSPECIFIED
+}
+
+func (x *TelemetryPolicyResult) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
 type StateRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Nonce         []byte                 `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"`
@@ -1283,7 +1443,7 @@ type StateRequest struct {
 
 func (x *StateRequest) Reset() {
 	*x = StateRequest{}
-	mi := &file_relay_control_v1_control_proto_msgTypes[11]
+	mi := &file_relay_control_v1_control_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1295,7 +1455,7 @@ func (x *StateRequest) String() string {
 func (*StateRequest) ProtoMessage() {}
 
 func (x *StateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_control_v1_control_proto_msgTypes[11]
+	mi := &file_relay_control_v1_control_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1308,7 +1468,7 @@ func (x *StateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateRequest.ProtoReflect.Descriptor instead.
 func (*StateRequest) Descriptor() ([]byte, []int) {
-	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{11}
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *StateRequest) GetNonce() []byte {
@@ -1327,7 +1487,7 @@ type RotateIdentity struct {
 
 func (x *RotateIdentity) Reset() {
 	*x = RotateIdentity{}
-	mi := &file_relay_control_v1_control_proto_msgTypes[12]
+	mi := &file_relay_control_v1_control_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1339,7 +1499,7 @@ func (x *RotateIdentity) String() string {
 func (*RotateIdentity) ProtoMessage() {}
 
 func (x *RotateIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_control_v1_control_proto_msgTypes[12]
+	mi := &file_relay_control_v1_control_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1352,7 +1512,7 @@ func (x *RotateIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateIdentity.ProtoReflect.Descriptor instead.
 func (*RotateIdentity) Descriptor() ([]byte, []int) {
-	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{12}
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RotateIdentity) GetReason() string {
@@ -1377,7 +1537,7 @@ type TrustUpdate struct {
 
 func (x *TrustUpdate) Reset() {
 	*x = TrustUpdate{}
-	mi := &file_relay_control_v1_control_proto_msgTypes[13]
+	mi := &file_relay_control_v1_control_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1389,7 +1549,7 @@ func (x *TrustUpdate) String() string {
 func (*TrustUpdate) ProtoMessage() {}
 
 func (x *TrustUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_control_v1_control_proto_msgTypes[13]
+	mi := &file_relay_control_v1_control_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1402,7 +1562,7 @@ func (x *TrustUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustUpdate.ProtoReflect.Descriptor instead.
 func (*TrustUpdate) Descriptor() ([]byte, []int) {
-	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{13}
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *TrustUpdate) GetSignedRoots() [][]byte {
@@ -1422,7 +1582,7 @@ type Terminate struct {
 
 func (x *Terminate) Reset() {
 	*x = Terminate{}
-	mi := &file_relay_control_v1_control_proto_msgTypes[14]
+	mi := &file_relay_control_v1_control_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1434,7 +1594,7 @@ func (x *Terminate) String() string {
 func (*Terminate) ProtoMessage() {}
 
 func (x *Terminate) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_control_v1_control_proto_msgTypes[14]
+	mi := &file_relay_control_v1_control_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1447,7 +1607,7 @@ func (x *Terminate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Terminate.ProtoReflect.Descriptor instead.
 func (*Terminate) Descriptor() ([]byte, []int) {
-	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{14}
+	return file_relay_control_v1_control_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Terminate) GetReason() Terminate_Reason {
@@ -1468,7 +1628,7 @@ var File_relay_control_v1_control_proto protoreflect.FileDescriptor
 
 const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\n" +
-	"\x1erelay/control/v1/control.proto\x12\x10relay.control.v1\"\xcf\x02\n" +
+	"\x1erelay/control/v1/control.proto\x12\x10relay.control.v1\"\xb2\x03\n" +
 	"\fAgentMessage\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12/\n" +
 	"\x05hello\x18\n" +
@@ -1476,8 +1636,9 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\theartbeat\x18\v \x01(\v2\x1b.relay.control.v1.HeartbeatH\x00R\theartbeat\x12B\n" +
 	"\fapply_result\x18\f \x01(\v2\x1d.relay.control.v1.ApplyResultH\x00R\vapplyResult\x12B\n" +
 	"\fstate_report\x18\r \x01(\v2\x1d.relay.control.v1.StateReportH\x00R\vstateReport\x12/\n" +
-	"\x05alert\x18\x0e \x01(\v2\x17.relay.control.v1.AlertH\x00R\x05alertB\x06\n" +
-	"\x04body\"\xb7\x03\n" +
+	"\x05alert\x18\x0e \x01(\v2\x17.relay.control.v1.AlertH\x00R\x05alert\x12a\n" +
+	"\x17telemetry_policy_result\x18\x0f \x01(\v2'.relay.control.v1.TelemetryPolicyResultH\x00R\x15telemetryPolicyResultB\x06\n" +
+	"\x04body\"\x87\x04\n" +
 	"\x11ControllerMessage\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x129\n" +
 	"\thello_ack\x18\n" +
@@ -1486,7 +1647,8 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\rstate_request\x18\f \x01(\v2\x1e.relay.control.v1.StateRequestH\x00R\fstateRequest\x12K\n" +
 	"\x0frotate_identity\x18\r \x01(\v2 .relay.control.v1.RotateIdentityH\x00R\x0erotateIdentity\x12B\n" +
 	"\ftrust_update\x18\x0e \x01(\v2\x1d.relay.control.v1.TrustUpdateH\x00R\vtrustUpdate\x12;\n" +
-	"\tterminate\x18\x0f \x01(\v2\x1b.relay.control.v1.TerminateH\x00R\tterminateB\x06\n" +
+	"\tterminate\x18\x0f \x01(\v2\x1b.relay.control.v1.TerminateH\x00R\tterminate\x12N\n" +
+	"\x10telemetry_policy\x18\x10 \x01(\v2!.relay.control.v1.TelemetryPolicyH\x00R\x0ftelemetryPolicyB\x06\n" +
 	"\x04body\"\xff\x04\n" +
 	"\x05Hello\x12\x1b\n" +
 	"\thost_uuid\x18\x01 \x01(\tR\bhostUuid\x12#\n" +
@@ -1562,11 +1724,11 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +
 	"\aenabled\x18\x03 \x01(\bR\aenabled\x12)\n" +
-	"\x10canonical_sha256\x18\x04 \x01(\fR\x0fcanonicalSha256\"\xdf\x02\n" +
+	"\x10canonical_sha256\x18\x04 \x01(\fR\x0fcanonicalSha256\"\xfd\x02\n" +
 	"\x05Alert\x120\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1c.relay.control.v1.Alert.KindR\x04kind\x12\x16\n" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail\x12\x1b\n" +
-	"\tunix_time\x18\x03 \x01(\x03R\bunixTime\"\xee\x01\n" +
+	"\tunix_time\x18\x03 \x01(\x03R\bunixTime\"\x8c\x02\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05DRIFT\x10\x01\x12\x16\n" +
@@ -1580,12 +1742,20 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x13HEALTH_UNVERIFIABLE\x10\b\x12\x1b\n" +
 	"\x17TETRAGON_ENV_COLLECTION\x10\t\x12\x12\n" +
 	"\x0eTELEMETRY_LOSS\x10\n" +
-	"\"^\n" +
+	"\x12\x1c\n" +
+	"\x18TELEMETRY_POLICY_EXPIRED\x10\v\"^\n" +
 	"\bHelloAck\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12<\n" +
 	"\x1aheartbeat_interval_seconds\x18\x02 \x01(\rR\x18heartbeatIntervalSeconds\"*\n" +
 	"\fPolicyBundle\x12\x1a\n" +
-	"\benvelope\x18\x01 \x01(\fR\benvelope\"$\n" +
+	"\benvelope\x18\x01 \x01(\fR\benvelope\"-\n" +
+	"\x0fTelemetryPolicy\x12\x1a\n" +
+	"\benvelope\x18\x01 \x01(\fR\benvelope\"\xa8\x01\n" +
+	"\x15TelemetryPolicyResult\x12#\n" +
+	"\rpolicy_digest\x18\x01 \x01(\fR\fpolicyDigest\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12<\n" +
+	"\x06status\x18\x03 \x01(\x0e2$.relay.control.v1.ApplyResult.StatusR\x06status\x12\x16\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\"$\n" +
 	"\fStateRequest\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"(\n" +
 	"\x0eRotateIdentity\x12\x16\n" +
@@ -1617,29 +1787,31 @@ func file_relay_control_v1_control_proto_rawDescGZIP() []byte {
 }
 
 var file_relay_control_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_relay_control_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_relay_control_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_relay_control_v1_control_proto_goTypes = []any{
-	(ApplyResult_Status)(0),   // 0: relay.control.v1.ApplyResult.Status
-	(Alert_Kind)(0),           // 1: relay.control.v1.Alert.Kind
-	(Terminate_Reason)(0),     // 2: relay.control.v1.Terminate.Reason
-	(*AgentMessage)(nil),      // 3: relay.control.v1.AgentMessage
-	(*ControllerMessage)(nil), // 4: relay.control.v1.ControllerMessage
-	(*Hello)(nil),             // 5: relay.control.v1.Hello
-	(*Heartbeat)(nil),         // 6: relay.control.v1.Heartbeat
-	(*ApplyResult)(nil),       // 7: relay.control.v1.ApplyResult
-	(*TetragonHealth)(nil),    // 8: relay.control.v1.TetragonHealth
-	(*StateReport)(nil),       // 9: relay.control.v1.StateReport
-	(*LoadedPolicy)(nil),      // 10: relay.control.v1.LoadedPolicy
-	(*Alert)(nil),             // 11: relay.control.v1.Alert
-	(*HelloAck)(nil),          // 12: relay.control.v1.HelloAck
-	(*PolicyBundle)(nil),      // 13: relay.control.v1.PolicyBundle
-	(*StateRequest)(nil),      // 14: relay.control.v1.StateRequest
-	(*RotateIdentity)(nil),    // 15: relay.control.v1.RotateIdentity
-	(*TrustUpdate)(nil),       // 16: relay.control.v1.TrustUpdate
-	(*Terminate)(nil),         // 17: relay.control.v1.Terminate
-	nil,                       // 18: relay.control.v1.Hello.EpochsEntry
-	nil,                       // 19: relay.control.v1.Heartbeat.EpochsEntry
-	nil,                       // 20: relay.control.v1.StateReport.EpochsEntry
+	(ApplyResult_Status)(0),       // 0: relay.control.v1.ApplyResult.Status
+	(Alert_Kind)(0),               // 1: relay.control.v1.Alert.Kind
+	(Terminate_Reason)(0),         // 2: relay.control.v1.Terminate.Reason
+	(*AgentMessage)(nil),          // 3: relay.control.v1.AgentMessage
+	(*ControllerMessage)(nil),     // 4: relay.control.v1.ControllerMessage
+	(*Hello)(nil),                 // 5: relay.control.v1.Hello
+	(*Heartbeat)(nil),             // 6: relay.control.v1.Heartbeat
+	(*ApplyResult)(nil),           // 7: relay.control.v1.ApplyResult
+	(*TetragonHealth)(nil),        // 8: relay.control.v1.TetragonHealth
+	(*StateReport)(nil),           // 9: relay.control.v1.StateReport
+	(*LoadedPolicy)(nil),          // 10: relay.control.v1.LoadedPolicy
+	(*Alert)(nil),                 // 11: relay.control.v1.Alert
+	(*HelloAck)(nil),              // 12: relay.control.v1.HelloAck
+	(*PolicyBundle)(nil),          // 13: relay.control.v1.PolicyBundle
+	(*TelemetryPolicy)(nil),       // 14: relay.control.v1.TelemetryPolicy
+	(*TelemetryPolicyResult)(nil), // 15: relay.control.v1.TelemetryPolicyResult
+	(*StateRequest)(nil),          // 16: relay.control.v1.StateRequest
+	(*RotateIdentity)(nil),        // 17: relay.control.v1.RotateIdentity
+	(*TrustUpdate)(nil),           // 18: relay.control.v1.TrustUpdate
+	(*Terminate)(nil),             // 19: relay.control.v1.Terminate
+	nil,                           // 20: relay.control.v1.Hello.EpochsEntry
+	nil,                           // 21: relay.control.v1.Heartbeat.EpochsEntry
+	nil,                           // 22: relay.control.v1.StateReport.EpochsEntry
 }
 var file_relay_control_v1_control_proto_depIdxs = []int32{
 	5,  // 0: relay.control.v1.AgentMessage.hello:type_name -> relay.control.v1.Hello
@@ -1647,28 +1819,31 @@ var file_relay_control_v1_control_proto_depIdxs = []int32{
 	7,  // 2: relay.control.v1.AgentMessage.apply_result:type_name -> relay.control.v1.ApplyResult
 	9,  // 3: relay.control.v1.AgentMessage.state_report:type_name -> relay.control.v1.StateReport
 	11, // 4: relay.control.v1.AgentMessage.alert:type_name -> relay.control.v1.Alert
-	12, // 5: relay.control.v1.ControllerMessage.hello_ack:type_name -> relay.control.v1.HelloAck
-	13, // 6: relay.control.v1.ControllerMessage.bundle:type_name -> relay.control.v1.PolicyBundle
-	14, // 7: relay.control.v1.ControllerMessage.state_request:type_name -> relay.control.v1.StateRequest
-	15, // 8: relay.control.v1.ControllerMessage.rotate_identity:type_name -> relay.control.v1.RotateIdentity
-	16, // 9: relay.control.v1.ControllerMessage.trust_update:type_name -> relay.control.v1.TrustUpdate
-	17, // 10: relay.control.v1.ControllerMessage.terminate:type_name -> relay.control.v1.Terminate
-	18, // 11: relay.control.v1.Hello.epochs:type_name -> relay.control.v1.Hello.EpochsEntry
-	19, // 12: relay.control.v1.Heartbeat.epochs:type_name -> relay.control.v1.Heartbeat.EpochsEntry
-	8,  // 13: relay.control.v1.Heartbeat.health:type_name -> relay.control.v1.TetragonHealth
-	0,  // 14: relay.control.v1.ApplyResult.status:type_name -> relay.control.v1.ApplyResult.Status
-	20, // 15: relay.control.v1.StateReport.epochs:type_name -> relay.control.v1.StateReport.EpochsEntry
-	10, // 16: relay.control.v1.StateReport.policies:type_name -> relay.control.v1.LoadedPolicy
-	8,  // 17: relay.control.v1.StateReport.health:type_name -> relay.control.v1.TetragonHealth
-	1,  // 18: relay.control.v1.Alert.kind:type_name -> relay.control.v1.Alert.Kind
-	2,  // 19: relay.control.v1.Terminate.reason:type_name -> relay.control.v1.Terminate.Reason
-	3,  // 20: relay.control.v1.AgentControl.Connect:input_type -> relay.control.v1.AgentMessage
-	4,  // 21: relay.control.v1.AgentControl.Connect:output_type -> relay.control.v1.ControllerMessage
-	21, // [21:22] is the sub-list for method output_type
-	20, // [20:21] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	15, // 5: relay.control.v1.AgentMessage.telemetry_policy_result:type_name -> relay.control.v1.TelemetryPolicyResult
+	12, // 6: relay.control.v1.ControllerMessage.hello_ack:type_name -> relay.control.v1.HelloAck
+	13, // 7: relay.control.v1.ControllerMessage.bundle:type_name -> relay.control.v1.PolicyBundle
+	16, // 8: relay.control.v1.ControllerMessage.state_request:type_name -> relay.control.v1.StateRequest
+	17, // 9: relay.control.v1.ControllerMessage.rotate_identity:type_name -> relay.control.v1.RotateIdentity
+	18, // 10: relay.control.v1.ControllerMessage.trust_update:type_name -> relay.control.v1.TrustUpdate
+	19, // 11: relay.control.v1.ControllerMessage.terminate:type_name -> relay.control.v1.Terminate
+	14, // 12: relay.control.v1.ControllerMessage.telemetry_policy:type_name -> relay.control.v1.TelemetryPolicy
+	20, // 13: relay.control.v1.Hello.epochs:type_name -> relay.control.v1.Hello.EpochsEntry
+	21, // 14: relay.control.v1.Heartbeat.epochs:type_name -> relay.control.v1.Heartbeat.EpochsEntry
+	8,  // 15: relay.control.v1.Heartbeat.health:type_name -> relay.control.v1.TetragonHealth
+	0,  // 16: relay.control.v1.ApplyResult.status:type_name -> relay.control.v1.ApplyResult.Status
+	22, // 17: relay.control.v1.StateReport.epochs:type_name -> relay.control.v1.StateReport.EpochsEntry
+	10, // 18: relay.control.v1.StateReport.policies:type_name -> relay.control.v1.LoadedPolicy
+	8,  // 19: relay.control.v1.StateReport.health:type_name -> relay.control.v1.TetragonHealth
+	1,  // 20: relay.control.v1.Alert.kind:type_name -> relay.control.v1.Alert.Kind
+	0,  // 21: relay.control.v1.TelemetryPolicyResult.status:type_name -> relay.control.v1.ApplyResult.Status
+	2,  // 22: relay.control.v1.Terminate.reason:type_name -> relay.control.v1.Terminate.Reason
+	3,  // 23: relay.control.v1.AgentControl.Connect:input_type -> relay.control.v1.AgentMessage
+	4,  // 24: relay.control.v1.AgentControl.Connect:output_type -> relay.control.v1.ControllerMessage
+	24, // [24:25] is the sub-list for method output_type
+	23, // [23:24] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_relay_control_v1_control_proto_init() }
@@ -1682,6 +1857,7 @@ func file_relay_control_v1_control_proto_init() {
 		(*AgentMessage_ApplyResult)(nil),
 		(*AgentMessage_StateReport)(nil),
 		(*AgentMessage_Alert)(nil),
+		(*AgentMessage_TelemetryPolicyResult)(nil),
 	}
 	file_relay_control_v1_control_proto_msgTypes[1].OneofWrappers = []any{
 		(*ControllerMessage_HelloAck)(nil),
@@ -1690,6 +1866,7 @@ func file_relay_control_v1_control_proto_init() {
 		(*ControllerMessage_RotateIdentity)(nil),
 		(*ControllerMessage_TrustUpdate)(nil),
 		(*ControllerMessage_Terminate)(nil),
+		(*ControllerMessage_TelemetryPolicy)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1697,7 +1874,7 @@ func file_relay_control_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_relay_control_v1_control_proto_rawDesc), len(file_relay_control_v1_control_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   18,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

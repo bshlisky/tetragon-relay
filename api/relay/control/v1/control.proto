@@ -30,6 +30,8 @@ message AgentMessage {
     ApplyResult  apply_result = 12;
     StateReport  state_report = 13;
     Alert        alert        = 14;
+    // The outcome of a TelemetryPolicy (ADR 0039 section 11).
+    TelemetryPolicyResult telemetry_policy_result = 15;
   }
 }
 
@@ -42,6 +44,9 @@ message ControllerMessage {
     RotateIdentity rotate_identity = 13;  // trigger early key rotation
     TrustUpdate    trust_update    = 14;  // signed root metadata (Section 7.6)
     Terminate      terminate       = 15;  // reason code; agent backs off
+    // Signed telemetry policy: event-type allow-list, extra redaction
+    // patterns and deny-list (ADR 0039 section 11).
+    TelemetryPolicy telemetry_policy = 16;
   }
   // No exec, file write, shell, config-set, or debug messages exist by design.
 }
@@ -169,6 +174,10 @@ message Alert {
     // arrived) exceeded 1 % of the exec and exit events received in an
     // interval; a lower bound (step-07b-decisions-3.md F2).
     TELEMETRY_LOSS = 10;
+    // The applied signed telemetry policy is past its expires. It keeps
+    // applying (it can only add to the built-ins) until a newer one
+    // arrives (step-07b-decisions.md D3).
+    TELEMETRY_POLICY_EXPIRED = 11;
   }
   Kind   kind      = 1;
   string detail    = 2; // bounded 4 KiB, no secrets
@@ -188,6 +197,24 @@ message PolicyBundle {
   // being signed over without changing their meaning. envelope must be
   // <= 1 MiB (architecture doc section 7.4 step 1; internal/limits.MaxEnvelopeBytes).
   bytes envelope = 1;
+}
+
+// A signed telemetry policy (ADR 0039 section 11): the raw DSSE envelope,
+// payloadType application/vnd.relay.telemetrypolicy.v1+json, signed by the
+// targets role, carried unmodified like PolicyBundle.envelope (<= 1 MiB).
+message TelemetryPolicy {
+  bytes envelope = 1;
+}
+
+// TelemetryPolicyResult reports what the agent did with a TelemetryPolicy.
+// status uses ApplyResult.Status: APPLIED, REJECTED_SIGNATURE,
+// REJECTED_TARGET, REJECTED_EPOCH, REJECTED_EXPIRED, REJECTED_SCHEMA,
+// REJECTED_GUARDRAIL, REJECTED_TAMPERED, SUPERSEDED or APPLY_FAILED.
+message TelemetryPolicyResult {
+  bytes  policy_digest = 1;          // sha256 of the envelope as received
+  uint64 epoch         = 2;          // the policy's epoch, 0 if not parsed
+  ApplyResult.Status status = 3;
+  string detail        = 4;          // bounded 4 KiB, no secrets
 }
 
 message StateRequest {
