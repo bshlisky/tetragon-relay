@@ -61,6 +61,12 @@ reason). In short:
   collection), read through a `tetragon.service` drop-in
   (`/usr/lib/systemd/system/tetragon.service.d/50-tetragon-relay.conf`) that also sets
   `MemoryHigh=2G`, `OOMScoreAdjust=-900` and the socket's group and mode;
+- a second `tetragon.service` drop-in,
+  `/usr/lib/systemd/system/tetragon.service.d/55-tetragon-relay-upholds.conf`, with
+  `Upholds=tetragon-relay.service` and `RestartSec=1` (ADR 0045). relayd is started
+  whenever Tetragon is up, including after Tetragon crashes and restarts, and Tetragon
+  restarts 1 s after a crash instead of 5 s. relayd's own unit keeps
+  `BindsTo=tetragon.service`, so relayd never runs without Tetragon;
 - a baseline self-protection TracingPolicy,
   `/etc/tetragon/tetragon.tp.d/tetragon-relay-self-protection.yaml` (observe only;
   not managed by relayd);
@@ -104,8 +110,31 @@ A site that needs a bigger Tetragon memory bound adds its own drop-in, for examp
    ```sh
    sudo restorecon -v /usr/local/bin/tetragon
    sudo systemctl restart tetragon.service
+   sudo systemctl reset-failed tetragon-relay.service
    sudo systemctl enable --now tetragon-relay.service
    ```
+
+   If Tetragon was already running when you installed the package, systemd started
+   relayd straight away (`Upholds=`, ADR 0045) with the unedited example relay.yaml.
+   relayd refused it and exited, and after a few retries systemd left the unit
+   `failed`. `reset-failed` clears that.
+
+### Stopping relayd
+
+While Tetragon runs, `systemctl stop tetragon-relay` doesn't keep relayd stopped:
+Tetragon's unit upholds it and starts it again at once. To stop it for maintenance:
+
+```sh
+sudo systemctl mask --runtime tetragon-relay.service
+sudo systemctl stop tetragon-relay.service
+# ... later:
+sudo systemctl unmask --runtime tetragon-relay.service
+sudo systemctl start tetragon-relay.service
+```
+
+`--runtime` masks it only until the next boot. While relayd is stopped, Tetragon keeps
+enforcing the persisted relay policies, and the controller sees the heartbeat stop
+(SILENT, then LOST).
 
 ## 5. Check that it works
 

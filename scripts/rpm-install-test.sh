@@ -135,7 +135,7 @@ log "C3: rpm -e"
 echo '{}' >/etc/tetragon/tetragon.tp.d/relay/relay-test-v1-00000000.json
 rpm -e tetragon-relay tetragon-relay-selinux 2>&1 | tail -10
 for f in /usr/libexec/tetragon-relay /usr/lib/systemd/system/tetragon-relay.service \
-	/usr/lib/systemd/system/tetragon.service.d/50-tetragon-relay.conf /usr/lib/tetragon-relay \
+	/usr/lib/systemd/system/tetragon.service.d/50-tetragon-relay.conf /usr/lib/systemd/system/tetragon.service.d/55-tetragon-relay-upholds.conf /usr/lib/tetragon-relay \
 	/etc/tetragon/tetragon.tp.d/tetragon-relay-self-protection.yaml /etc/audit/rules.d/tetragon-relay.rules \
 	/etc/tetragon/tetragon.tp.d/relay /usr/lib/systemd/system-generators/tetragon-relay-generator; do
 	[ ! -e "${f}" ] && ok "removed ${f}" || bad "left behind: ${f} ($(ls -la "${f}" 2>&1 | head -3))"

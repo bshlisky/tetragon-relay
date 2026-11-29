@@ -132,6 +132,26 @@ func TestTetragonOptions(t *testing.T) {
 	}
 }
 
+// J1 (ADR 0045): the second drop-in keeps relayd running whenever Tetragon
+// is (Upholds=), and shortens Tetragon's restart delay. Nothing else.
+func TestTetragonServiceUpholdsDropIn(t *testing.T) {
+	b, err := os.ReadFile("tetragon/tetragon.service.d/55-tetragon-relay-upholds.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if l != "" && !strings.HasPrefix(l, "#") {
+			lines = append(lines, l)
+		}
+	}
+	want := []string{"[Unit]", "Upholds=tetragon-relay.service", "[Service]", "RestartSec=1"}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("drop-in directives:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // C3: the tetragon.service drop-in points Tetragon at the relay's option
 // directory and sets the memory and OOM bounds (H1) and the socket's
 // permissions (8.9). It never replaces ExecStart.

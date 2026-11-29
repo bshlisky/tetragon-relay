@@ -13,8 +13,16 @@
 #   V7 the baseline self-protection policy loads and reports;
 #   V8 keep-sensors-on-exit: a kill policy keeps killing while Tetragon is
 #      down after kill -9; a persisted relay policy loads once at restart;
-#   V9 what systemd does to a BindsTo=tetragon.service unit then;
-#   V10 the auditd rules load (auditctl -R) and fire.
+#   V9 J1 (ADR 0045): after kill -9 of Tetragon, its unit restarts it
+#      (RestartSec=1) and Upholds= starts tetragon-relay.service again
+#      (still BindsTo=); every step is timed, and so is the enforcement
+#      gap of a persisted kill policy;
+#   V10 the auditd rules load (auditctl -R) and fire;
+#   V11 what an operator's `systemctl stop tetragon-relay` does under
+#      Upholds=, and that `systemctl mask --runtime` keeps it stopped.
+# relayd itself can't run here (no relay.yaml, no TPM): a drop-in replaces
+# only its ExecStart with `sleep infinity`, so the real unit's [Unit]
+# section (BindsTo=, After=) is what systemd acts on.
 # Exit status: non-zero if any check fails.
 set -uo pipefail
 TARDIR=$1
@@ -70,7 +78,20 @@ rpm2cpio "${RPM}" | cpio -i --quiet --to-stdout ./usr/lib/sysusers.d/tetragon-re
 rpm2cpio "${RPM}" | cpio -t --quiet | head -40
 sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/tetragon-relay.conf
 getent passwd tetragon-relay
+# relayd can't run on this runner: keep the real unit, replace what it runs.
+sudo mkdir -p /etc/systemd/system/tetragon-relay.service.d
+sudo tee /etc/systemd/system/tetragon-relay.service.d/90-host-test.conf >/dev/null <<'STUB'
+[Service]
+Type=simple
+ExecStartPre=
+ExecStart=
+ExecStart=/usr/bin/sleep infinity
+WatchdogSec=0
+SupplementaryGroups=
+STUB
 sudo systemctl daemon-reload
+sleep 2
+info "V9.0: tetragon-relay right after the package's daemon-reload, Tetragon running: $(systemctl is-active tetragon-relay.service)"
 systemctl cat tetragon.service --no-pager | grep -vE '^\s*#|^\s*$'
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sudo systemctl restart tetragon.service
@@ -186,7 +207,7 @@ if pgrep -x tetragon >/dev/null; then info "tetragon already back: $(pgrep -x te
 rc=$(canary)
 alive=$(pgrep -x tetragon || echo none)
 echo "canary rc=${rc} with tetragon pid: ${alive}"
-[ "${alive}" = none ] || info "Tetragon restarted before the canary ran (RestartSec=5)"
+[ "${alive}" = none ] || info "Tetragon restarted before the canary ran (RestartSec=1)"
 pins
 # Report section 13 F7 / Q4: recorded, not failed.
 [ "${rc}" = 137 ] && ok "V8.1: canary still killed with Tetragon down" || echo "FINDING: V8.1: canary rc=${rc} with Tetragon down after kill -9 (report F7/Q4)"
@@ -225,31 +246,51 @@ st=$(sudo stat -c '%U %G %a' "${SOCK}")
 [ "${st}" = "root tetragon-relay 660" ] && ok "socket permissions re-applied after a kill -9 restart" || bad "socket after the kill -9 restart: ${st}"
 sudo rm -f /etc/tetragon/tetragon.tp.d/relay/relay-canary-kill.yaml
 
-log "V9: a BindsTo=tetragon.service unit when Tetragon is killed and auto-restarted"
-sudo tee /etc/systemd/system/bindsto-probe.service >/dev/null <<UNIT
-[Unit]
-After=tetragon.service
-BindsTo=tetragon.service
-[Service]
-ExecStart=/usr/bin/sleep infinity
-Restart=always
-RestartSec=2s
-UNIT
-sudo systemctl daemon-reload
-sudo systemctl start bindsto-probe.service
-sleep 2
-systemctl is-active bindsto-probe.service
-sudo kill -9 "$(systemctl show tetragon.service -p MainPID --value)"
-sleep 3
-info "2-3 s after kill -9: bindsto-probe is $(systemctl is-active bindsto-probe.service), tetragon is $(systemctl is-active tetragon.service)"
+log "V9: J1: kill -9 Tetragon; RestartSec=1, Upholds= starts relayd again; timings"
+systemctl show tetragon.service -p RestartUSec -p Restart -p Upholds --no-pager
+systemctl show tetragon-relay.service -p BindsTo -p After --no-pager | tr '\n' ' '; echo
+[ "$(systemctl show tetragon.service -p RestartUSec --value)" = 1s ] && ok "tetragon.service RestartSec=1" || bad "tetragon.service RestartUSec=$(systemctl show tetragon.service -p RestartUSec --value)"
+systemctl show tetragon.service -p Upholds --value | grep -qw tetragon-relay.service && ok "tetragon.service Upholds=tetragon-relay.service" || bad "no Upholds=tetragon-relay.service"
+systemctl show tetragon-relay.service -p BindsTo --value | grep -qw tetragon.service && ok "tetragon-relay.service keeps BindsTo=tetragon.service" || bad "tetragon-relay.service lost BindsTo="
+sudo cp /tmp/relay-canary-kill.yaml /etc/tetragon/tetragon.tp.d/relay/relay-canary-kill.yaml
+sudo systemctl restart tetragon.service
 wait_active
-sleep 10
-state=$(systemctl is-active bindsto-probe.service)
-info "V9: after Tetragon's automatic restart, the BindsTo= unit is '${state}'"
-sudo journalctl -u bindsto-probe.service --no-pager | tail -6
-sudo systemctl stop bindsto-probe.service
-sudo rm -f /etc/systemd/system/bindsto-probe.service
-sudo systemctl daemon-reload
+wait_policy relay-canary-kill
+sleep 5
+for _ in $(seq 1 20); do systemctl is-active --quiet tetragon-relay.service && break; sleep 0.5; done
+[ "$(systemctl is-active tetragon-relay.service)" = active ] && ok "Upholds= started tetragon-relay with Tetragon" || bad "tetragon-relay is $(systemctl is-active tetragon-relay.service) with Tetragon active"
+rc=$(canary)
+[ "${rc}" = 137 ] && ok "persisted canary policy enforcing before the kill" || bad "canary rc=${rc} before the kill"
+relay_inv0=$(systemctl show tetragon-relay.service -p InvocationID --value)
+now_ms() { date +%s%3N; }
+t_down="" t_relay_down="" t_active="" t_sock="" t_ready="" t_relay="" t_enf=""
+t0=$(now_ms)
+sudo kill -9 "$(systemctl show tetragon.service -p MainPID --value)"
+while [ $(($(now_ms) - t0)) -lt 60000 ]; do
+	t=$(($(now_ms) - t0))
+	ts=$(systemctl is-active tetragon.service)
+	rs=$(systemctl is-active tetragon-relay.service)
+	[ -z "${t_down}" ] && [ "${ts}" != active ] && t_down=${t}
+	[ -z "${t_relay_down}" ] && [ "${rs}" != active ] && t_relay_down=${t}
+	if [ -n "${t_down}" ]; then
+		[ -z "${t_active}" ] && [ "${ts}" = active ] && t_active=${t}
+		[ -z "${t_sock}" ] && [ "$(sudo stat -c '%U %G %a' "${SOCK}" 2>/dev/null)" = "root tetragon-relay 660" ] && t_sock=${t}
+		[ -z "${t_ready}" ] && ${TETRA} status 2>/dev/null | grep -q 'Health Status: running' && t_ready=${t}
+	fi
+	if [ -n "${t_relay_down}" ] && [ -z "${t_relay}" ] && [ "${rs}" = active ] && [ "$(systemctl show tetragon-relay.service -p InvocationID --value)" != "${relay_inv0}" ]; then t_relay=${t}; fi
+	if [ -n "${t_down}" ] && [ -z "${t_enf}" ] && [ "$(canary)" = 137 ]; then t_enf=$(($(now_ms) - t0)); fi
+	[ -n "${t_active}" ] && [ -n "${t_ready}" ] && [ -n "${t_relay}" ] && [ -n "${t_enf}" ] && [ -n "${t_sock}" ] && break
+	sleep 0.05
+done
+echo "V9 TIMINGS (ms after kill -9): tetragon not active ${t_down:-never}, relayd stopped (BindsTo) ${t_relay_down:-never}, tetragon active again ${t_active:-never}, socket root:tetragon-relay 0660 ${t_sock:-never}, GetHealth running ${t_ready:-never}, relayd started again (Upholds) ${t_relay:-never}, canary killed again ${t_enf:-never}"
+[ -n "${t_active}" ] && ok "Tetragon active again ${t_active} ms after kill -9" || bad "Tetragon not active again within 60 s"
+[ -n "${t_relay_down}" ] && ok "BindsTo= stopped relayd with Tetragon (${t_relay_down} ms)" || bad "relayd was not stopped with Tetragon"
+[ -n "${t_relay}" ] && ok "Upholds= started relayd again ${t_relay} ms after kill -9" || bad "relayd not started again within 60 s ($(systemctl is-active tetragon-relay.service))"
+[ -n "${t_enf}" ] && ok "persisted policy enforcing again ${t_enf} ms after kill -9 (the restart gap, ADR 0046)" || bad "canary not killed again within 60 s"
+if [ -n "${t_relay}" ] && [ -n "${t_active}" ]; then
+	[ "${t_relay}" -ge "${t_active}" ] && ok "relayd started only once Tetragon was active (${t_relay} >= ${t_active})" || bad "relayd active before Tetragon (${t_relay} < ${t_active})"
+fi
+sudo journalctl -u tetragon-relay.service --since "@$((t0 / 1000))" --no-pager | tail -6
 
 log "V10: auditd rules"
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq auditd >/dev/null
@@ -280,5 +321,26 @@ sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -q 'exe=/usr/local/bin
 sudo ausearch -k tetragon-relay-config -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "write under /etc/tetragon-relay audited" || info "no tetragon-relay-config record on this runner (8b, docs/lab.md)"
 sudo grep -c 'op=add_rule key="tetragon-relay' /var/log/audit/audit.log | sed 's/^/kernel accepted rules (CONFIG_CHANGE add_rule res=1): /'
 sudo auditctl -D >/dev/null
+
+log "V11: an operator's stop under Upholds=, and mask --runtime"
+wait_active
+for _ in $(seq 1 20); do systemctl is-active --quiet tetragon-relay.service && break; sleep 0.5; done
+sudo systemctl stop tetragon-relay.service
+sleep 3
+st=$(systemctl is-active tetragon-relay.service)
+info "V11.1: 3 s after systemctl stop tetragon-relay, Tetragon running: ${st} (systemd.unit(5): Upholds= restarts it)"
+[ "${st}" = active ] && ok "Upholds= restarted relayd after a plain stop (docs/install.md)" || info "a plain stop kept relayd stopped (${st})"
+sudo systemctl mask --runtime tetragon-relay.service
+sudo systemctl stop tetragon-relay.service
+sleep 3
+st=$(systemctl is-active tetragon-relay.service)
+[ "${st}" != active ] && ok "mask --runtime + stop keeps relayd stopped (${st})" || bad "relayd ${st} after mask --runtime + stop"
+sudo systemctl unmask --runtime tetragon-relay.service
+sleep 3
+info "V11.2: 3 s after unmask --runtime: $(systemctl is-active tetragon-relay.service)"
+sudo systemctl start tetragon-relay.service
+sleep 1
+[ "$(systemctl is-active tetragon-relay.service)" = active ] && ok "relayd starts again after unmask" || bad "relayd $(systemctl is-active tetragon-relay.service) after unmask + start"
+sudo rm -f /etc/tetragon/tetragon.tp.d/relay/relay-canary-kill.yaml
 
 exit "${fail}"

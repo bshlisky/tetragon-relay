@@ -144,6 +144,7 @@ install -d -m 2770 %{buildroot}%{_sysconfdir}/tetragon/tetragon.tp.d/relay
 install -d -m 0755 %{buildroot}%{_prefix}/lib/tetragon-relay/tetragon.conf.d
 install -m 0644 packaging/tetragon/tetragon.conf.d/* %{buildroot}%{_prefix}/lib/tetragon-relay/tetragon.conf.d/
 install -D -m 0644 packaging/tetragon/tetragon.service.d/50-tetragon-relay.conf %{buildroot}%{_unitdir}/tetragon.service.d/50-tetragon-relay.conf
+install -D -m 0644 packaging/tetragon/tetragon.service.d/55-tetragon-relay-upholds.conf %{buildroot}%{_unitdir}/tetragon.service.d/55-tetragon-relay-upholds.conf
 install -D -m 0644 packaging/tetragon/tetragon.tp.d/tetragon-relay-self-protection.yaml %{buildroot}%{_sysconfdir}/tetragon/tetragon.tp.d/tetragon-relay-self-protection.yaml
 install -D -m 0640 packaging/audit/tetragon-relay.rules %{buildroot}%{_sysconfdir}/audit/rules.d/tetragon-relay.rules
 # Documentation.
@@ -247,6 +248,7 @@ fi
 %{_prefix}/lib/tetragon-relay/tetragon.conf.d/*
 %dir %{_unitdir}/tetragon.service.d
 %{_unitdir}/tetragon.service.d/50-tetragon-relay.conf
+%{_unitdir}/tetragon.service.d/55-tetragon-relay-upholds.conf
 %attr(0644,root,root) %{_sysconfdir}/tetragon/tetragon.tp.d/tetragon-relay-self-protection.yaml
 %attr(0640,root,root) %{_sysconfdir}/audit/rules.d/tetragon-relay.rules
 %doc %{_docdir}/%{name}/install.md
