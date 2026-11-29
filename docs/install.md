@@ -96,9 +96,13 @@ A site that needs a bigger Tetragon memory bound adds its own drop-in, for examp
    ```
 
    (`-m` instead of `-a` if the port already has a type.)
-5. Restart Tetragon so it picks up the relay's drop-in, then start relayd:
+5. Restart Tetragon so it picks up the relay's drop-in and runs in `tetragon_t`, then
+   start relayd. The SELinux package relabels the paths whose contexts it changes; check
+   that `/usr/local/bin/tetragon` is `tetragon_exec_t` (`ls -Z`) and `restorecon -v` it
+   if not (ADR 0044):
 
    ```sh
+   sudo restorecon -v /usr/local/bin/tetragon
    sudo systemctl restart tetragon.service
    sudo systemctl enable --now tetragon-relay.service
    ```
