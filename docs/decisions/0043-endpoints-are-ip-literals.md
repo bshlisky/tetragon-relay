@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (step 8a, Part B1 of docs/prompts/step-08a.md). Amends architecture 8.6 (the
+Accepted (docs/reviews/step-08a-decisions.md: session 1, which delivered it, is
+accepted, and the definition of done for 8a lists this ADR as Accepted). Step 8a, Part B1
+of docs/prompts/step-08a.md. Amends architecture 8.6 (the
 `controller.endpoints`, `collector.endpoints` and `identity.spire_server` examples were
 already IP literals; this makes it a rule) and 8.7 (`IPAddressAllow=` is generated, not
 hard-coded).
