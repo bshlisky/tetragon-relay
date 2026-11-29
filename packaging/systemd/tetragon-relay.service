@@ -103,8 +103,11 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete
 IPAddressDeny=any
-# IPAddressAllow: management core only; mirrors switch policy.
-IPAddressAllow=10.20.0.0/24
+# No IPAddressAllow= here (ADR 0043): tetragon-relay-generator writes one
+# per relay.yaml endpoint (/32 or /128) into
+# /run/systemd/generator/tetragon-relay.service.d/50-network.conf at boot
+# and at every `systemctl daemon-reload`. A missing or invalid relay.yaml
+# writes none, and relayd can reach no address.
 UMask=0077
 
 # Resource bounds

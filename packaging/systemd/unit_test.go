@@ -185,3 +185,27 @@ func TestProductionUnit_NoInlineComments(t *testing.T) {
 		}
 	}
 }
+
+// TestProductionUnit_NetworkAllowListIsGenerated: ADR 0043 / step 8a B2.
+// The unit denies every IP address and allows none itself; the allow-list
+// comes only from tetragon-relay-generator's drop-in, derived from
+// relay.yaml.
+func TestProductionUnit_NetworkAllowListIsGenerated(t *testing.T) {
+	data, err := os.ReadFile(unitFilePath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "IPAddressAllow=") {
+			t.Errorf("the unit has its own %q; the allow-list must come only from the generator", line)
+		}
+		if line == "IPAddressDeny=any" {
+			deny++
+		}
+	}
+	if deny != 1 {
+		t.Fatalf("IPAddressDeny=any appears %d times, want 1", deny)
+	}
+}

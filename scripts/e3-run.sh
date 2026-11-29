@@ -313,19 +313,56 @@ install_unit() {
 #    value (systemd.service(5): a drop-in must reset ExecStart before
 #    setting it for a Type= other than oneshot). ExecStartPre is NOT
 #    touched: both root relay-probe lines run as in production.
-#  - IPAddressAllow: the unit allows only 10.20.0.0/24 (the real
-#    management network, absent on a GitHub runner); the E3 controller
-#    listens on 127.0.0.1. "IPAddressAllow=" resets the list
-#    (systemd.resource-control(5)), then exactly one /32 is allowed.
-#    IPAddressDeny=any stays from the unit.
+# The network allow-list is not here since step 8a (ADR 0043): the
+# installed tetragon-relay-generator derives it from relay.yaml at every
+# daemon-reload (127.0.0.1/32: the E3 controller and collector).
+# IPAddressDeny=any stays from the unit.
 e3_dropin() {
 	cat <<EOF
 [Service]
 ExecStart=
 ExecStart=${RELAYD_DIR}/relayd-e3 --config ${RELAY_YAML}
-IPAddressAllow=
-IPAddressAllow=127.0.0.1/32
 EOF
+}
+
+GENERATOR=/usr/lib/systemd/system-generators/tetragon-relay-generator
+GEN_DROPIN=/run/systemd/generator/${UNIT}.service.d/50-network.conf
+
+# scenario_gen (step 8a B2): the generator, installed at its packaged
+# path, writes the allow-list from relay.yaml at daemon-reload; with an
+# invalid or missing relay.yaml it writes nothing (relayd reaches no
+# address) and logs why to the kernel log; restoring relay.yaml restores
+# the list.
+scenario_gen() {
+	log "GEN: the network allow-list comes from relay.yaml through ${GENERATOR}"
+	ok=true
+	sudo systemctl daemon-reload
+	sudo cat "${GEN_DROPIN}" || { echo "no generated drop-in" >&2; ok=false; }
+	allow=$(systemctl show "${UNIT}" -p IPAddressAllow --value)
+	echo "IPAddressAllow=${allow}"
+	[ "${allow}" = "127.0.0.1/32" ] || { echo "IPAddressAllow is '${allow}', want 127.0.0.1/32" >&2; ok=false; }
+	deny=$(systemctl show "${UNIT}" -p IPAddressDeny --value)
+	echo "IPAddressDeny=${deny}"
+	case "${deny}" in *0.0.0.0/0*"::/0"*) ;; *) echo "IPAddressDeny is '${deny}', want any" >&2; ok=false ;; esac
+	# Fail closed: an invalid config (a host name) leaves no allow-list.
+	sudo cp -p "${RELAY_YAML}" /tmp/relay.yaml.gen-save
+	sudo sed -i 's/127.0.0.1:18444/collector.e3.invalid:18444/' "${RELAY_YAML}"
+	sudo systemctl daemon-reload
+	if sudo test -e "${GEN_DROPIN}"; then echo "the generator wrote a drop-in for an invalid relay.yaml" >&2; ok=false; fi
+	allow=$(systemctl show "${UNIT}" -p IPAddressAllow --value)
+	echo "invalid relay.yaml: IPAddressAllow='${allow}'"
+	[ -z "${allow}" ] || { echo "IPAddressAllow is '${allow}' with an invalid relay.yaml, want empty" >&2; ok=false; }
+	sudo dmesg | grep 'tetragon-relay-generator' | tail -3
+	sudo dmesg | grep -q 'tetragon-relay-generator: .*can reach no address' || { echo "no kernel log line from the generator" >&2; ok=false; }
+	# A missing relay.yaml: the same.
+	sudo mv "${RELAY_YAML}" /tmp/relay.yaml.gen-moved
+	sudo systemctl daemon-reload
+	if sudo test -e "${GEN_DROPIN}"; then echo "the generator wrote a drop-in with no relay.yaml" >&2; ok=false; fi
+	sudo rm -f /tmp/relay.yaml.gen-moved
+	sudo cp -p /tmp/relay.yaml.gen-save "${RELAY_YAML}"
+	sudo systemctl daemon-reload
+	[ "$(systemctl show "${UNIT}" -p IPAddressAllow --value)" = "127.0.0.1/32" ] || { echo "allow-list not restored" >&2; ok=false; }
+	if "${ok}"; then record_result GEN PASS; else record_result GEN FAIL; fi
 }
 
 # write_dropins NAME=CONTENT...: replace the drop-in directory's contents
@@ -1781,6 +1818,7 @@ main() {
 	write_root_json
 	preload_baseline_policy
 	install_unit
+	scenario_gen
 
 	if ! start_swtpm_chardev; then
 		echo "no /dev/tpmrm0; every scenario needs it" >&2

@@ -269,3 +269,11 @@ func parse(raw []byte) (*Config, error) {
 	cfg.digest = sha256.Sum256(raw)
 	return cfg, nil
 }
+
+// ParseBytes validates already-read relay.yaml bytes exactly as Load
+// does after its file checks. It exists for callers' tests (the systemd
+// generator's); production code calls Load, which never skips the
+// ownership and mode checks.
+func ParseBytes(raw []byte) (*Config, error) {
+	return parse(raw)
+}

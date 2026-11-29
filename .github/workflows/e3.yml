@@ -212,6 +212,10 @@ jobs:
           go build -o /tmp/relay-probe ./cmd/relay-probe
           sudo cp /tmp/relay-probe /usr/libexec/tetragon-relay/relay-probe
           sudo chmod 0755 /usr/libexec/tetragon-relay/relay-probe
+          # Step 8a B2: the network allow-list generator at its packaged
+          # path (CGO_ENABLED=0, as the RPM builds it: no NSS in early boot).
+          CGO_ENABLED=0 go build -trimpath -o /tmp/tetragon-relay-generator ./cmd/tetragon-relay-generator
+          sudo install -D -o root -g root -m 0755 /tmp/tetragon-relay-generator /usr/lib/systemd/system-generators/tetragon-relay-generator
 
       - name: "Build relayd (E3: -tags testca) and the E3 harness tools"
         run: |
