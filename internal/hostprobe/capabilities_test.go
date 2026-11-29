@@ -211,3 +211,26 @@ func TestCapabilities_TetragonEnvCollection(t *testing.T) {
 		t.Errorf("missing facts: %q", got)
 	}
 }
+
+func TestCapabilities_TetragonExposed(t *testing.T) {
+	withStat(t, goodStat)
+	for in, want := range map[string]string{
+		ExposedYes: ExposedYes, ExposedNo: ExposedNo,
+		ExposedUnknown: ExposedUnknown, "": ExposedUnknown, "maybe": ExposedUnknown,
+	} {
+		f := validFacts("boot-a")
+		f.TetragonExposed = in
+		f.TetragonExposedDetail = "why"
+		c, err := Load(writeFacts(t, t.TempDir(), f))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if got, detail := c.TetragonExposed(); got != want || detail != "why" {
+			t.Errorf("%q: got %q %q, want %q", in, got, detail, want)
+		}
+	}
+	c, _ := Load(filepath.Join(t.TempDir(), "missing.json"))
+	if got, detail := c.TetragonExposed(); got != ExposedUnknown || detail == "" {
+		t.Errorf("missing facts: %q %q", got, detail)
+	}
+}
