@@ -18,7 +18,7 @@
 # Exit status: non-zero if any check fails.
 set -uo pipefail
 TARDIR=$1
-RPM=$2
+RPM=$(realpath "$2")
 SOCK=/var/run/tetragon/tetragon.sock
 TETRA="/usr/local/bin/tetra --server-address unix://${SOCK}"
 CANARY=/usr/local/bin/relay-canary
@@ -143,7 +143,9 @@ spec:
         matchActions:
         - action: "Sigkill"
 POLICY
-canary() { local rc=0; timeout 10 "${CANARY}" -c 'exit 0' || rc=$?; echo "${rc}"; }
+# The canary must exec two external commands: the hook reports the exec's
+# caller, and bash tail-calls a single trailing command (ADR 0020).
+canary() { local rc=0; timeout 10 "${CANARY}" -c '/usr/bin/true; /usr/bin/true' || rc=$?; echo "${rc}"; }
 sudo ${TETRA} tracingpolicy add /tmp/relay-canary-kill.yaml
 sleep 3
 rc=$(canary)

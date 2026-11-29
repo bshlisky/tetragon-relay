@@ -38,8 +38,11 @@ type relay_spool_t;
 files_type(relay_spool_t)
 
 ## /etc/tetragon/tetragon.tp.d/relay: persisted relay-managed policies.
+## A security file type: the base policy lets some domains (chronyc_t,
+## abrt_dump_oops_t) write every non_security_file_type, which would
+## otherwise include the persisted policies (step 8a run 46221393153).
 type relay_policy_t;
-files_type(relay_policy_t)
+files_security_file(relay_policy_t)
 
 ## /run/tetragon-relay: the unit's RuntimeDirectory (host-facts.json,
 ## written by relay-probe as root, read by relayd).
@@ -74,6 +77,22 @@ require {
 	attribute domain;
 	attribute file_type;
 	attribute unconfined_domain_type;
+	attribute files_unconfined_type;
+	attribute tmpfile;
+	type lib_t;
+	type ld_so_t;
+	type textrel_shlib_t;
+	type prelink_exec_t;
+	type abrt_helper_exec_t;
+	type systemd_notify_exec_t;
+	type abrt_t;
+	type nscd_t;
+	type setrans_t;
+	type systemd_resolved_t;
+	type abrt_var_cache_t;
+	type afs_cache_t;
+	type passwd_file_t;
+	type systemd_tmpfiles_t;
 	class bpf { map_create map_read map_write prog_load prog_run };
 }
 
@@ -128,8 +147,10 @@ read_files_pattern(relay_t, relay_conf_t, relay_conf_t)
 list_dirs_pattern(relay_t, relay_conf_t, relay_conf_t)
 
 # /etc/group: relay.yaml's and the Tetragon socket's group check resolve
-# "tetragon-relay" (os/user, pure Go: reads /etc/group directly).
-auth_read_passwd(relay_t)
+# "tetragon-relay" (os/user, pure Go with CGO_ENABLED=0: reads /etc/group
+# directly, no NSS, so no sssd). Not auth_read_passwd(), which also lets
+# the domain connect to sssd (run 46221393153).
+allow relay_t passwd_file_t:file read_file_perms;
 
 # The store (internal/store: index, blobs, generation), the identity, and
 # the health window's sentinel files (/var/lib/tetragon-relay/sentinel).
@@ -199,21 +220,38 @@ allow tetragon_t relay_policy_t:file read_file_perms;
 ########################################
 #
 # Not granted (architecture 8.8). A build or install that grants any of
-# these fails: semodule links with expand-check=1 in CI, and sesearch
-# checks the result (scripts/selinux-check.sh).
+# these fails: CI links the module with expand-check=1 (neverallows
+# checked against the whole targeted policy), and sesearch checks the
+# result (scripts/selinux-check.sh).
+#
+# The exclusions are exactly what RHEL 9's base policy grants to every
+# domain or every daemon (found by linking, run 46221393153; rule sources
+# in report section 12), which this module can't revoke:
+#  - execute: shared-library types (lib_t, ld_so_t, textrel_shlib_t) for
+#    every domain; prelink_exec_t, abrt_helper_exec_t for every domain and
+#    systemd_notify_exec_t for every daemon, with execute_no_trans. relayd
+#    is a static Go binary that maps no library and runs nothing.
+#  - connectto: abrt_t and nscd_t for every daemon; setrans_t and
+#    systemd_resolved_t for every domain. relayd resolves no names.
+#  - file writes: append to tmpfile and abrt_var_cache_t, write to
+#    afs_cache_t, for every domain.
+# Everything else is asserted.
 #
 neverallow relay_t self:process { execmem execstack execheap ptrace };
 neverallow relay_t domain:process ptrace;
-neverallow relay_t file_type:file execute_no_trans;
-neverallow relay_t { file_type -relay_exec_t }:file execute;
+neverallow relay_t { file_type -prelink_exec_t -abrt_helper_exec_t -systemd_notify_exec_t }:file execute_no_trans;
+neverallow relay_t { file_type -relay_exec_t -lib_t -ld_so_t -textrel_shlib_t -prelink_exec_t -abrt_helper_exec_t -systemd_notify_exec_t }:file execute;
 neverallow relay_t self:bpf { map_create map_read map_write prog_load prog_run };
 neverallow relay_t self:capability { sys_admin sys_ptrace sys_module net_admin dac_override dac_read_search setuid setgid };
 neverallow relay_t self:capability2 { bpf perfmon };
-neverallow relay_t { domain -tetragon_t -init_t -syslogd_t -relay_t }:unix_stream_socket connectto;
-neverallow relay_t { file_type -relay_var_lib_t -relay_spool_t -relay_policy_t }:file { write append create unlink rename setattr };
+neverallow relay_t { domain -tetragon_t -init_t -syslogd_t -relay_t -abrt_t -nscd_t -setrans_t -systemd_resolved_t }:unix_stream_socket connectto;
+neverallow relay_t { file_type -relay_var_lib_t -relay_spool_t -relay_policy_t -tmpfile -abrt_var_cache_t -afs_cache_t }:file { write append create unlink rename setattr };
 
-# Nothing but relayd (and the unconfined admin and package-manager
-# domains, which the targeted policy lets manage every file type; confined
-# admins, staff_u/sysadm_r, are what close that, install.md) writes the
-# persisted relay policies.
-neverallow ~{ relay_t unconfined_domain_type } relay_policy_t:file { write append create unlink };
+# Nothing but relayd writes the persisted relay policies, except the
+# unconfined admin and package-manager domains, which the targeted policy
+# lets manage every file type (unconfined_domain_type,
+# files_unconfined_type), and systemd-tmpfiles. Confined admins (staff_u/sysadm_r, install.md)
+# are what close that.
+# systemd-tmpfiles creates the directory (tmpfiles.d) and the base policy
+# lets it manage every non-auth file.
+neverallow ~{ relay_t unconfined_domain_type files_unconfined_type systemd_tmpfiles_t } relay_policy_t:file { write append create unlink };
