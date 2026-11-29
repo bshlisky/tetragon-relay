@@ -552,7 +552,7 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
   event at all, F14b). Superseded ci runs 46220922076 … 46222958424 canceled (runner
   contention); ci on `1972b23`: run 46223326267 (result below).
 - 2026-11-29 `1972b23`: ci run 46223326267: **ci ✓, bench ✓, integration ✓**,
-  tetragon-memory (see next line), **e3 ✗**: GEN, S1–S13, P4-RSS, P5, T-S2, T-S3, T-S5,
+  **tetragon-memory ✓**, **e3 ✗**: GEN, S1–S13, P4-RSS, P5, T-S2, T-S3, T-S5,
   NO_SIGSYS PASS. **S14 FAIL** (S14.1 finding: canary not killed with Tetragon down;
   BindsTo= left relayd inactive; **S14.2: `e3-canary-v1-6ca3d5c1` loaded twice after the
   restart, one `drift_detected`**, canary killed after the reconcile). T-S1, T-S4, T-S7
@@ -560,4 +560,6 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
 - 2026-11-29 (this commit): S14 generic and moved before S4; the audit-record checks are
   8b items (F14b); report with Q1, Q4, Q5. **Session stops here for the architect's
   decisions on Q1 (BindsTo), Q4 (keep-sensors-on-exit) and Q5 (duplicate after a Tetragon
-  restart).** Its ci and packaging runs are recorded at the start of the next session.
+  restart).** Packaging run 46227831125 on `729dbc9`: **rpm ✓, rpm-install ✓,
+  tetragon-host ✓** (RPMs, SBOM and SHA256SUMS as the artifact). The ci run on `729dbc9` is
+  recorded at the start of the next session; e3 is expected red only on S14 (Q5).
