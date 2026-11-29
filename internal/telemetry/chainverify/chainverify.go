@@ -48,6 +48,11 @@ const (
 	ChainFork         Kind = "chain_fork"
 	ChainReorder      Kind = "chain_reorder"
 	ChainGap          Kind = "chain_gap"
+	// PolicyEpochRegression: a batch's telemetry_policy_epoch is lower
+	// than that of a batch before it (by seq) in the same chain
+	// (step-07b closing review H5). The agent never builds under an older
+	// policy within a chain; only a chain reset may lower it.
+	PolicyEpochRegression Kind = "policy_epoch_regression"
 )
 
 // MaxEntries bounds how many (chain, seq) entries one Verifier tracks.
@@ -114,7 +119,7 @@ func (r Report) Clean() bool {
 	for _, f := range r.Findings {
 		switch f.Kind {
 		case Duplicate, Dropped, ChainReset:
-		case BadHeader, HashMismatch, BadPayload, DuplicateMismatch, ChainFork, ChainReorder, ChainGap:
+		case BadHeader, HashMismatch, BadPayload, DuplicateMismatch, ChainFork, ChainReorder, ChainGap, PolicyEpochRegression:
 			return false
 		default:
 			return false
@@ -128,6 +133,7 @@ type entry struct {
 	prev     batch.Hash
 	received bool
 	declared bool
+	epoch    uint64 // telemetry_policy_epoch, when received
 }
 
 type chain struct {
@@ -145,6 +151,10 @@ type chain struct {
 	// policyEpochs counts received batches per telemetry_policy_epoch
 	// (step 7b S4).
 	policyEpochs map[uint64]int
+	// maxRecvSeq and maxRecvEpoch are the highest received seq and its
+	// telemetry_policy_epoch (H5).
+	maxRecvSeq   uint64
+	maxRecvEpoch uint64
 }
 
 // Verifier is the incremental form. The zero value is not usable; use
@@ -341,14 +351,14 @@ func (v *Verifier) receive(idx int, c *chain, b batch.Batch) []Finding {
 		case e.hash != b.Hash:
 			return []Finding{mk(ChainFork, "hash %s, but a dropped record declared %s", b.Hash, e.hash)}
 		}
-		e.received, e.prev = true, h.PrevHash
+		e.received, e.prev, e.epoch = true, h.PrevHash, h.TelemetryPolicyEpoch
 		c.received++
 		c.countPolicyEpoch(h.TelemetryPolicyEpoch)
 	} else {
 		if h.Seq < c.maxSeq {
 			out = append(out, mk(ChainReorder, "seq %d first seen after seq %d", h.Seq, c.maxSeq))
 		}
-		c.entries[h.Seq] = &entry{hash: b.Hash, prev: h.PrevHash, received: true}
+		c.entries[h.Seq] = &entry{hash: b.Hash, prev: h.PrevHash, received: true, epoch: h.TelemetryPolicyEpoch}
 		c.received++
 		c.countPolicyEpoch(h.TelemetryPolicyEpoch)
 		v.entries++
@@ -362,8 +372,36 @@ func (v *Verifier) receive(idx int, c *chain, b batch.Batch) []Finding {
 		}
 	}
 	out = append(out, v.checkNext(idx, c, h.Seq)...)
+	if d := c.checkEpoch(h.Seq, h.TelemetryPolicyEpoch); d != "" {
+		out = append(out, mk(PolicyEpochRegression, "%s", d))
+	}
 	c.advance()
 	return out
+}
+
+// checkEpoch reports a telemetry_policy_epoch decrease along the chain
+// (H5), in seq order. In order (the common case) the batch is compared
+// with the highest received seq before it. A batch that arrives below
+// the highest seq (itself a chain_reorder) is compared with its received
+// neighbours seq-1 and seq+1; a regression hidden behind a gap and a
+// reorder at once can go unreported, but the reorder is already flagged.
+// It is constant time per batch.
+func (c *chain) checkEpoch(seq, epoch uint64) string {
+	if seq > c.maxRecvSeq {
+		prevSeq, prevEpoch := c.maxRecvSeq, c.maxRecvEpoch
+		c.maxRecvSeq, c.maxRecvEpoch = seq, epoch
+		if prevSeq > 0 && epoch < prevEpoch {
+			return fmt.Sprintf("telemetry_policy_epoch %d after %d at seq %d", epoch, prevEpoch, prevSeq)
+		}
+		return ""
+	}
+	if p, ok := c.entries[seq-1]; ok && p.received && epoch < p.epoch {
+		return fmt.Sprintf("telemetry_policy_epoch %d after %d at seq %d", epoch, p.epoch, seq-1)
+	}
+	if n, ok := c.entries[seq+1]; ok && n.received && n.epoch < epoch {
+		return fmt.Sprintf("telemetry_policy_epoch %d at seq %d, before %d at seq %d", epoch, seq, n.epoch, seq+1)
+	}
+	return ""
 }
 
 // checkNext checks the link from seq to seq+1 when seq+1 was received

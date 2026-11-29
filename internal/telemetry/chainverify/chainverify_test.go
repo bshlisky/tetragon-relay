@@ -279,3 +279,79 @@ func TestVerify_ReportsTelemetryPolicyEpochs(t *testing.T) {
 		t.Fatalf("epochs = %v, want map[0:3 4:2]", got)
 	}
 }
+
+// Step-07b closing review H5: a telemetry_policy_epoch decrease within
+// one chain is a finding; an increase, or equal epochs, is not.
+func TestVerify_PolicyEpochRegression(t *testing.T) {
+	c, bs := validChain(7, "boot-a", 1)
+	c.PolicyEpoch = 4
+	bs = append(bs, c.Events(batch.ClassSecurity, 1))
+	c.PolicyEpoch = 3
+	bs = append(bs, c.Events(batch.ClassSecurity, 1))
+	r := Verify(bt.Host, in(bs...))
+	if r.Clean() {
+		t.Fatal("a regression must not be clean")
+	}
+	n := 0
+	for _, f := range r.Findings {
+		if f.Kind == PolicyEpochRegression {
+			n++
+			if f.Seq != 3 {
+				t.Fatalf("finding at seq %d, want 3: %+v", f.Seq, f)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("findings %s, want one policy_epoch_regression", kinds(r.Findings))
+	}
+}
+
+// Out of order: the later seq with the lower epoch arrives first; the
+// earlier seq with the higher epoch still yields the finding (and the
+// reorder is flagged too).
+func TestVerify_PolicyEpochRegression_Reordered(t *testing.T) {
+	c, bs := validChain(7, "boot-a", 1)
+	c.PolicyEpoch = 5
+	b2 := c.Events(batch.ClassSecurity, 1)
+	c.PolicyEpoch = 2
+	b3 := c.Events(batch.ClassSecurity, 1)
+	r := Verify(bt.Host, in(bs[0], b3, b2))
+	got := map[Kind]int{}
+	for _, f := range r.Findings {
+		got[f.Kind]++
+	}
+	if got[PolicyEpochRegression] != 1 || got[ChainReorder] != 1 {
+		t.Fatalf("findings %s, want one regression and one reorder", kinds(r.Findings))
+	}
+	// And the regression found against seq-1 when the lower epoch
+	// arrives late.
+	c, bs = validChain(7, "boot-b", 1)
+	c.PolicyEpoch = 5
+	b2 = c.Events(batch.ClassSecurity, 1)
+	c.PolicyEpoch = 2
+	b3 = c.Events(batch.ClassSecurity, 1)
+	c.PolicyEpoch = 6
+	b4 := c.Events(batch.ClassSecurity, 1)
+	r = Verify(bt.Host, in(bs[0], b2, b4, b3))
+	got = map[Kind]int{}
+	for _, f := range r.Findings {
+		got[f.Kind]++
+	}
+	if got[PolicyEpochRegression] != 1 {
+		t.Fatalf("findings %s, want one regression", kinds(r.Findings))
+	}
+}
+
+// A new chain (reset) may start lower: the check is per chain.
+func TestVerify_PolicyEpochAcrossChainsIsNotRegression(t *testing.T) {
+	c, bs := validChain(7, "boot-a", 1)
+	c.PolicyEpoch = 4
+	bs = append(bs, c.Events(batch.ClassSecurity, 1))
+	_, bs2 := validChain(8, "boot-b", 2)
+	r := Verify(bt.Host, in(append(bs, bs2...)...))
+	for _, f := range r.Findings {
+		if f.Kind == PolicyEpochRegression {
+			t.Fatalf("findings %s", kinds(r.Findings))
+		}
+	}
+}
