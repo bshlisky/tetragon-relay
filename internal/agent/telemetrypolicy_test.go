@@ -84,7 +84,7 @@ func TestTelemetryPolicy_AppliedReplayAndGuardrail(t *testing.T) {
 	if r.GetStatus() != controlv1.ApplyResult_APPLIED || r.GetEpoch() != 2 || len(r.GetPolicyDigest()) != 32 {
 		t.Fatalf("result = %v", r)
 	}
-	if raw, e, ok, err := p.st.TelemetryPolicy(); err != nil || !ok || e != 2 || string(raw) != string(env) {
+	if raw, e, rv, ok, err := p.st.TelemetryPolicy(); err != nil || !ok || e != 2 || rv != 1 || string(raw) != string(env) {
 		t.Fatalf("persisted: e=%d ok=%t err=%v", e, ok, err)
 	}
 	if got := sink.epochs(); len(got) != 1 || got[0] != 2 {
@@ -117,7 +117,7 @@ func TestTelemetryPolicy_PrepareCommitOrder(t *testing.T) {
 	if r := p.nextTPResult(); r.GetStatus() != controlv1.ApplyResult_APPLY_FAILED || !strings.Contains(r.GetDetail(), "nothing changed") {
 		t.Fatalf("prepare failure = %v", r)
 	}
-	if _, _, ok, _ := p.st.TelemetryPolicy(); ok {
+	if _, _, _, ok, _ := p.st.TelemetryPolicy(); ok {
 		t.Fatal("persisted a policy the pipeline refused to build")
 	}
 	// Persisted, but the swap failed: APPLY_FAILED, applied at next start.

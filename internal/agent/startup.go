@@ -151,6 +151,12 @@ func Startup(cfg Config, now time.Time) (*StartupResult, error) {
 		_ = st.Close()
 		return nil, err
 	}
+	// Step-07b closing review H6: the persisted telemetry policy is
+	// re-verified the same way, with the same tamper contract.
+	if err := reverifyTelemetryPolicy(st, now, cfg.Auditor); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
 
 	degraded, degradedReason := startupDegradedCondition(root, caps, cfg.Auditor)
 

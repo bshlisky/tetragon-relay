@@ -172,13 +172,14 @@ func (s *telemetrySink) Prepare(p *verify.TelemetryPolicy) (func() error, error)
 	return func() error { return pl.SetPolicy(pol) }, nil
 }
 
-// restoreTelemetryPolicy rebuilds the persisted signed telemetry policy
+// restoreTelemetryPolicy rebuilds the persisted signed telemetry policy, whose
+// signature internal/agent re-verified at startup (H6)
 // (nil, nil if none was ever applied). The store's HMAC covers the bytes;
 // the re-parse re-runs the schema and the guardrails, and the epoch must
 // match the store's. An error keeps telemetry off: falling back to the
 // built-in default would drop the policy's added redaction.
 func restoreTelemetryPolicy(st *store.Store) (*verify.TelemetryPolicy, error) {
-	raw, epoch, ok, err := st.TelemetryPolicy()
+	raw, epoch, _, ok, err := st.TelemetryPolicy()
 	if err != nil || !ok {
 		return nil, err
 	}

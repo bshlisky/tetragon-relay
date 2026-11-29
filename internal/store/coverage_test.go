@@ -732,14 +732,32 @@ func TestVerifyIndexLimits_TelemetryPolicyConsistency(t *testing.T) {
 		"policy without epoch":  {Epochs: map[string]uint64{}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}},
 		"policy epoch mismatch": {Epochs: map[string]uint64{"telemetry": 3}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}},
 		"policy at epoch zero":  {Epochs: map[string]uint64{"telemetry": 0}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x"}},
+		"policy without root":   {Epochs: map[string]uint64{"telemetry": 2}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}},
 	}
 	for name, p := range cases {
 		if err := verifyIndexLimits(p); !errors.Is(err, ErrTampered) {
 			t.Errorf("%s: err = %v, want ErrTampered", name, err)
 		}
 	}
-	ok := indexPayload{Epochs: map[string]uint64{"telemetry": 2}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2}}
+	ok := indexPayload{Epochs: map[string]uint64{"telemetry": 2}, TelemetryPolicy: &telemetryPolicyEntry{BlobDigest: "x", Epoch: 2, RootVersion: 1}}
 	if err := verifyIndexLimits(ok); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// H6: the root version that verified the telemetry policy stays in the
+// root history after the current root moves on.
+func TestPrunedRootHistory_KeepsTelemetryPolicyRoot(t *testing.T) {
+	p := indexPayload{
+		TrustRoot:        &trustRootEntry{Version: 3, BlobDigest: "r3"},
+		TrustRootHistory: map[uint64]trustRootEntry{2: {Version: 2, BlobDigest: "r2"}, 1: {Version: 1, BlobDigest: "r1"}},
+		TelemetryPolicy:  &telemetryPolicyEntry{BlobDigest: "t", Epoch: 1, RootVersion: 2},
+	}
+	h := prunedRootHistory(p)
+	if _, ok := h[2]; !ok {
+		t.Fatalf("the telemetry policy's root version 2 was pruned: %v", h)
+	}
+	if _, ok := h[1]; ok {
+		t.Fatalf("unreferenced root version 1 was kept: %v", h)
 	}
 }

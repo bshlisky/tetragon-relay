@@ -23,9 +23,9 @@ type TelemetryPolicySink interface {
 }
 
 // TelemetryPolicyStore persists an accepted telemetry policy with its
-// epoch (*store.Store).
+// epoch and the trust root version that verified it (*store.Store).
 type TelemetryPolicyStore interface {
-	CommitTelemetryPolicy(raw []byte, epoch uint64) error
+	CommitTelemetryPolicy(raw []byte, epoch, rootVersion uint64) error
 }
 
 var _ TelemetryPolicyStore = (*store.Store)(nil)
@@ -129,7 +129,7 @@ func (w *ApplyWorker) processTelemetryPolicy(envelope []byte) {
 		res.Detail = "telemetry pipeline cannot take the policy; nothing changed: " + errDetail(err)
 		return
 	}
-	if err := tc.Store.CommitTelemetryPolicy(vr.RawEnvelope, p.Epoch); err != nil && !errors.Is(err, store.ErrCommittedCounterLag) {
+	if err := tc.Store.CommitTelemetryPolicy(vr.RawEnvelope, p.Epoch, root.Version); err != nil && !errors.Is(err, store.ErrCommittedCounterLag) {
 		res.Status = controlv1.ApplyResult_APPLY_FAILED
 		res.Detail = "store commit failed; the telemetry policy and epoch are unchanged: " + errDetail(err)
 		return

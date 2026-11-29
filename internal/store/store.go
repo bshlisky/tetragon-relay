@@ -318,6 +318,10 @@ func prunedRootHistory(next indexPayload) map[uint64]trustRootEntry {
 			keep[e.RootVersion] = struct{}{}
 		}
 	}
+	// H6: the root that verified the telemetry policy stays live too.
+	if tp := next.TelemetryPolicy; tp != nil && tp.RootVersion != 0 {
+		keep[tp.RootVersion] = struct{}{}
+	}
 	if len(keep) == 0 {
 		return nil
 	}

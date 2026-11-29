@@ -40,9 +40,16 @@ type trustRootEntry struct {
 // telemetryPolicyEntry references the applied signed telemetry policy's
 // raw DSSE envelope (ADR 0039 section 11). Epoch always equals
 // Epochs[limits.TelemetryScope]; a mismatch is tamper.
+//
+// RootVersion is the trust root version that verified the policy
+// (step-07b closing review H6): startup re-verifies the envelope's
+// signature under exactly that root, as it does an LKG's (ADR 0025), and
+// root-history retention keeps it live. Zero is tamper (the R4C-1 rule:
+// a missing root version must never skip the re-verification).
 type telemetryPolicyEntry struct {
-	BlobDigest string `json:"blob_digest"`
-	Epoch      uint64 `json:"epoch"`
+	BlobDigest  string `json:"blob_digest"`
+	Epoch       uint64 `json:"epoch"`
+	RootVersion uint64 `json:"root_version"`
 }
 
 // revokedMarker is the persisted REVOKED state (ADR 0035): set once on
@@ -153,6 +160,9 @@ func verifyIndexLimits(p indexPayload) error {
 	if tp := p.TelemetryPolicy; tp != nil {
 		if cur, ok := p.Epochs[limits.TelemetryScope]; !ok || cur != tp.Epoch || tp.Epoch == 0 {
 			return fmt.Errorf("%w: telemetry policy epoch %d does not match the telemetry scope's epoch", ErrTampered, tp.Epoch)
+		}
+		if tp.RootVersion == 0 {
+			return fmt.Errorf("%w: the telemetry policy has no root version recorded", ErrTampered)
 		}
 	} else if _, ok := p.Epochs[limits.TelemetryScope]; ok {
 		return fmt.Errorf("%w: a telemetry epoch with no telemetry policy", ErrTampered)

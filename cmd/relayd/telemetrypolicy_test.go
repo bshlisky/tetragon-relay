@@ -48,7 +48,7 @@ func TestRestoreTelemetryPolicy(t *testing.T) {
 	}
 	// Persisted bytes that no longer rebuild (here: not even an envelope)
 	// are an error, so telemetry stays off.
-	if err := st.CommitTelemetryPolicy([]byte(`{"payloadType":"x"}`), 1); err != nil {
+	if err := st.CommitTelemetryPolicy([]byte(`{"payloadType":"x"}`), 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := restoreTelemetryPolicy(st); err == nil {

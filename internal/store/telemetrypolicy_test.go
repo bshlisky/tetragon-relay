@@ -22,19 +22,19 @@ func TestTelemetryPolicy_CommitPersistsAndReopens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := s.TelemetryPolicy(); ok || err != nil {
+	if _, _, _, ok, err := s.TelemetryPolicy(); ok || err != nil {
 		t.Fatalf("fresh store has a telemetry policy: ok=%t err=%v", ok, err)
 	}
 	if e, _ := s.Current("telemetry"); e != 0 {
 		t.Fatalf("fresh telemetry epoch %d", e)
 	}
-	if err := s.CommitTelemetryPolicy([]byte(`{"v":1}`), 3); err != nil {
+	if err := s.CommitTelemetryPolicy([]byte(`{"v":1}`), 3, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CommitTelemetryPolicy([]byte(`{"v":2}`), 3); err == nil {
+	if err := s.CommitTelemetryPolicy([]byte(`{"v":2}`), 3, 1); err == nil {
 		t.Fatal("equal epoch accepted")
 	}
-	if err := s.CommitTelemetryPolicy([]byte(`{"v":2}`), 5); err != nil {
+	if err := s.CommitTelemetryPolicy([]byte(`{"v":2}`), 5, 1); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -44,9 +44,9 @@ func TestTelemetryPolicy_CommitPersistsAndReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s2.Close() }()
-	raw, epoch, ok, err := s2.TelemetryPolicy()
-	if err != nil || !ok || epoch != 5 || !bytes.Equal(raw, []byte(`{"v":2}`)) {
-		t.Fatalf("reopen: raw=%q epoch=%d ok=%t err=%v", raw, epoch, ok, err)
+	raw, epoch, rv, ok, err := s2.TelemetryPolicy()
+	if err != nil || !ok || epoch != 5 || rv != 1 || !bytes.Equal(raw, []byte(`{"v":2}`)) {
+		t.Fatalf("reopen: raw=%q epoch=%d root=%d ok=%t err=%v", raw, epoch, rv, ok, err)
 	}
 	if e, _ := s2.Current("telemetry"); e != 5 {
 		t.Fatalf("telemetry epoch %d, want 5", e)
@@ -76,7 +76,7 @@ func TestTelemetryPolicy_ScopeReservedForOtherWrites(t *testing.T) {
 		raw   []byte
 		epoch uint64
 	}{{nil, 1}, {[]byte("x"), 0}, {make([]byte, 1<<20+1), 1}} {
-		if err := s.CommitTelemetryPolicy(c.raw, c.epoch); err == nil {
+		if err := s.CommitTelemetryPolicy(c.raw, c.epoch, 1); err == nil {
 			t.Fatalf("CommitTelemetryPolicy(%d bytes, %d) accepted", len(c.raw), c.epoch)
 		}
 	}
@@ -95,7 +95,7 @@ func TestTelemetryPolicy_BlobTamper(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := []byte(`{"telemetry":"policy"}`)
-	if err := s.CommitTelemetryPolicy(payload, 1); err != nil {
+	if err := s.CommitTelemetryPolicy(payload, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -118,10 +118,18 @@ func TestTelemetryPolicy_BlobTamper(t *testing.T) {
 func TestTelemetryPolicy_ClosedStore(t *testing.T) {
 	s, _, _ := newTestStore(t)
 	_ = s.Close()
-	if err := s.CommitTelemetryPolicy([]byte("x"), 1); err == nil {
+	if err := s.CommitTelemetryPolicy([]byte("x"), 1, 1); err == nil {
 		t.Fatal("commit on a closed store")
 	}
-	if _, _, _, err := s.TelemetryPolicy(); err == nil {
+	if _, _, _, _, err := s.TelemetryPolicy(); err == nil {
 		t.Fatal("read on a closed store")
+	}
+}
+
+// H6: a telemetry policy needs the root version that verified it.
+func TestTelemetryPolicy_RootVersionRequired(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	if err := s.CommitTelemetryPolicy([]byte("x"), 1, 0); err == nil {
+		t.Fatal("a telemetry policy with no root version was committed")
 	}
 }

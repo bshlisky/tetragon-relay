@@ -134,3 +134,58 @@ func lkgSetsEqual(cached, resolved apply.LKGSet) bool {
 	}
 	return true
 }
+
+// reverifyTelemetryPolicy is step-07b closing review H6: at startup the
+// persisted signed telemetry policy is re-verified exactly as an LKG is
+// (ADR 0025): its signature under the trust root version that verified
+// it, with that root's ProvenanceVerifier (the root's own expiry is
+// audited, never a reason to skip the check), and a fresh strict re-parse
+// whose epoch must match the store's. Epoch, target and the policy's own
+// expiry are not re-checked: this re-confirms the provenance of an
+// already-accepted artifact. Any failure is a wrapped store.ErrTampered.
+func reverifyTelemetryPolicy(st *store.Store, now time.Time, auditor Auditor) error {
+	raw, epoch, rootVersion, ok, err := st.TelemetryPolicy()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	fail := func(format string, a ...any) error {
+		detail := fmt.Sprintf(format, a...)
+		auditor.Record(AuditEvent{Step: "telemetry_policy_reverify", Detail: detail})
+		return fmt.Errorf("%w: telemetry policy: %s", store.ErrTampered, detail)
+	}
+	rootRaw, ok, err := st.RootAtVersion(rootVersion)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fail("recorded root version %d is no longer retained", rootVersion)
+	}
+	root, err := trust.LoadInitialRoot(rootRaw)
+	if err != nil {
+		return fail("recorded root version %d failed to parse: %v", rootVersion, err)
+	}
+	if !now.Before(root.Expires) {
+		auditor.Record(AuditEvent{Step: "telemetry_policy_reverify", Detail: fmt.Sprintf("root version %d has expired; re-verification continues anyway", rootVersion)})
+	}
+	env, err := dsse.ParseEnvelope(raw, limits.MaxEnvelopeBytes, limits.MaxJSONDepth)
+	if err != nil {
+		return fail("recorded envelope failed to parse: %v", err)
+	}
+	if env.PayloadType != verify.TelemetryPolicyPayloadType {
+		return fail("recorded envelope has payload type %q", env.PayloadType)
+	}
+	if err := root.ProvenanceVerifier().Verify(env); err != nil {
+		return fail("recorded envelope does not verify under root version %d: %v", rootVersion, err)
+	}
+	p, err := verify.ParseTelemetryPolicyUnverified(raw)
+	if err != nil {
+		return fail("recorded envelope failed to re-parse: %v", err)
+	}
+	if p.Epoch != epoch {
+		return fail("recorded envelope has epoch %d, the store says %d", p.Epoch, epoch)
+	}
+	return nil
+}
