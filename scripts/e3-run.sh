@@ -343,7 +343,9 @@ scenario_gen() {
 	[ "${allow}" = "127.0.0.1/32" ] || { echo "IPAddressAllow is '${allow}', want 127.0.0.1/32" >&2; ok=false; }
 	deny=$(systemctl show "${UNIT}" -p IPAddressDeny --value)
 	echo "IPAddressDeny=${deny}"
-	case "${deny}" in *0.0.0.0/0*"::/0"*) ;; *) echo "IPAddressDeny is '${deny}', want any" >&2; ok=false ;; esac
+	# systemd prints `any` as both prefixes, in no fixed order (run 46227831149: "::/0 0.0.0.0/0").
+	case " ${deny} " in *" 0.0.0.0/0 "*) ;; *) echo "IPAddressDeny is '${deny}', want any (no 0.0.0.0/0)" >&2; ok=false ;; esac
+	case " ${deny} " in *" ::/0 "*) ;; *) echo "IPAddressDeny is '${deny}', want any (no ::/0)" >&2; ok=false ;; esac
 	# Fail closed: an invalid config (a host name) leaves no allow-list.
 	sudo cp -p "${RELAY_YAML}" /tmp/relay.yaml.gen-save
 	sudo sed -i 's/127.0.0.1:18444/collector.e3.invalid:18444/' "${RELAY_YAML}"

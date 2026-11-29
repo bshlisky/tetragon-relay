@@ -563,3 +563,11 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
   restart).** Packaging run 46227831125 on `729dbc9`: **rpm ✓, rpm-install ✓,
   tetragon-host ✓** (RPMs, SBOM and SHA256SUMS as the artifact). The ci run on `729dbc9` is
   recorded at the start of the next session; e3 is expected red only on S14 (Q5).
+- 2026-11-29 `729dbc9` (session 2 start): ci run 46227831149: **ci ✓, bench ✓,
+  integration ✓, tetragon-memory ✓, e3 ✗**: S1–S13, S4, T-S1–T-S5, T-S7, P4-RSS, P5,
+  NO_SIGSYS PASS (T-S1, T-S4, T-S7 back to PASS with S14 moved before S4). **S14 FAIL**
+  (Q5, as expected). **GEN FAIL, new**: the runner's systemd printed `IPAddressDeny=any`
+  as `::/0 0.0.0.0/0`, and GEN's check required `0.0.0.0/0` first. The allow-list, the
+  fail-closed and the restore checks all passed. ci run 46228291702 on `74096af` gives the
+  same result. Architect decisions committed as docs/reviews/step-08a-decisions.md
+  (`0f968f5`). The GEN check now tests each prefix on its own.
