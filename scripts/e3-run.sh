@@ -734,7 +734,10 @@ scenario_s14() {
 	alive=$(pgrep -x tetragon || echo none)
 	echo "S14.1: canary 1 s after kill -9 of Tetragon (pid ${tpid}): rc=${rc}; tetragon now: ${alive}"
 	[ "${alive}" = none ] || echo "S14.1: note: Tetragon was already back when the canary ran"
-	[ "${rc}" = 137 ] || { echo "S14.1: canary not killed while Tetragon was down (rc=${rc})" >&2; ok=false; }
+	# Measured in step 8a (report section 13, F7; question Q4): v1.8.0 does
+	# not keep enforcing after it exits, with or without keep-sensors-on-exit.
+	# Recorded, not failed; S14.2 below is asserted.
+	if [ "${rc}" = 137 ]; then echo "S14.1: canary killed while Tetragon was down"; else echo "S14.1 FINDING: canary not killed while Tetragon was down (rc=${rc}); report F7/Q4"; fi
 	echo "S14: 3 s after the kill: relayd $(systemctl is-active "${UNIT}"), tetragon $(systemctl is-active tetragon.service)"
 	for _ in $(seq 1 60); do
 		systemctl is-active --quiet tetragon.service && [ -S "${TETRAGON_SOCKET}" ] && break

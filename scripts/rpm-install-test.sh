@@ -88,6 +88,8 @@ for p in /usr/libexec/tetragon-relay/relayd:relay_exec_t /etc/tetragon-relay/rel
 	got=$(matchpathcon -n "${path}" 2>/dev/null | cut -d: -f3)
 	[ "${got}" = "${want}" ] && ok "fcontext ${path} ${got}" || bad "fcontext ${path} is '${got}', want ${want}"
 done
+echo "-- matchpathcon for every packaged path (report section 11)"
+rpm -ql tetragon-relay | while read -r f; do matchpathcon "${f}"; done | sed 's/^/  CONTEXT /'
 semanage port -l | grep -E '^relay_' | tee /tmp/ports
 for pp in "relay_ctrl_port_t 8443" "relay_otlp_port_t 4317" "relay_spire_port_t 8081"; do
 	set -- ${pp}
