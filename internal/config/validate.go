@@ -2,7 +2,7 @@ package config
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"time"
@@ -74,12 +74,37 @@ func validateHost(h rawHost, c *Config) error {
 	return nil
 }
 
-// validEndpoint reports whether s parses as a "host:port" pair (accepting
-// bracketed IPv6 literals), via net.SplitHostPort rather than a hand
-// rolled check, with both parts non-empty.
+// ParseEndpoint parses an endpoint as an IP literal and a numeric port
+// (ADR 0043): "a.b.c.d:port" or "[v6]:port". Host names are refused, so
+// relayd has no DNS dependency and the network allow-list
+// (cmd/tetragon-relay-generator) derives from the config exactly. Also
+// refused, because no single /32 or /128 IPAddressAllow= line can express
+// them or they name no one host: a zone ("%eth0"), an IPv4-mapped IPv6
+// address, the unspecified address, multicast, and port 0.
+func ParseEndpoint(s string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	a := ap.Addr()
+	switch {
+	case a.Zone() != "":
+		return netip.AddrPort{}, fmt.Errorf("address has a zone")
+	case a.Is4In6():
+		return netip.AddrPort{}, fmt.Errorf("IPv4-mapped IPv6 address; write the IPv4 address")
+	case a.IsUnspecified():
+		return netip.AddrPort{}, fmt.Errorf("unspecified address")
+	case a.IsMulticast():
+		return netip.AddrPort{}, fmt.Errorf("multicast address")
+	case ap.Port() == 0:
+		return netip.AddrPort{}, fmt.Errorf("port 0")
+	}
+	return ap, nil
+}
+
 func validEndpoint(s string) bool {
-	host, port, err := net.SplitHostPort(s)
-	return err == nil && host != "" && port != ""
+	_, err := ParseEndpoint(s)
+	return err == nil
 }
 
 func validateController(cc rawController, c *Config) error {
@@ -198,6 +223,9 @@ func validateIdentity(id rawIdentity, c *Config) error {
 	}
 	if !validIdentityProviders[provider] {
 		return fmt.Errorf("%w: %q", ErrInvalidIdentityProvider, id.Provider)
+	}
+	if id.SPIREServer != "" && !validEndpoint(id.SPIREServer) {
+		return fmt.Errorf("%w: %q", ErrInvalidSPIREServer, id.SPIREServer)
 	}
 	rotation := limits.DefaultIdentityKeyRotation
 	if id.KeyRotation != "" {

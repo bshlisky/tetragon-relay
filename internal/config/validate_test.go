@@ -258,6 +258,18 @@ func TestValidateAndBuild_EveryRule(t *testing.T) {
 		{"non-positive heartbeat interval", mutateYAML("controller:\n  endpoints:", "controller:\n  heartbeat_interval: \"0s\"\n  endpoints:"), ErrInvalidHeartbeatInterval},
 		{"missing collector endpoints", mutateYAML(`endpoints: ["10.20.0.30:4317"]`, `endpoints: []`), ErrMissingCollectorEndpoints},
 		{"invalid collector endpoint", mutateYAML(`endpoints: ["10.20.0.30:4317"]`, `endpoints: ["bad"]`), ErrInvalidCollectorEndpoint},
+		{"controller host name", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["controller.example.internal:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller localhost", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["localhost:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller unbracketed v6", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["fd00::10:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller v6 zone", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["[fe80::1%eth0]:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller v4-mapped v6", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["[::ffff:10.20.0.10]:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller unspecified", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["0.0.0.0:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller multicast", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["[ff02::1]:8443"]`), ErrInvalidControllerEndpoint},
+		{"controller port zero", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["10.20.0.10:0"]`), ErrInvalidControllerEndpoint},
+		{"controller named port", mutateYAML(`endpoints: ["10.20.0.10:8443"]`, `endpoints: ["10.20.0.10:https"]`), ErrInvalidControllerEndpoint},
+		{"collector host name", mutateYAML(`endpoints: ["10.20.0.30:4317"]`, `endpoints: ["collector:4317"]`), ErrInvalidCollectorEndpoint},
+		{"spire server host name", mutateYAML("identity:\n", "identity:\n  spire_server: \"spire.example.internal:8081\"\n"), ErrInvalidSPIREServer},
+		{"spire server no port", mutateYAML("identity:\n", "identity:\n  spire_server: \"10.20.0.20\"\n"), ErrInvalidSPIREServer},
 		{"missing collector spiffe id", mutateYAML(`spiffe_id: "spiffe://mgmt.example.internal/mgmt/collector"`, `spiffe_id: ""`), ErrMissingCollectorSPIFFEID},
 		{"invalid spool max bytes", mutateYAML("collector:\n  endpoints:", "collector:\n  spool_max_bytes: -1\n  endpoints:"), ErrInvalidSpoolMaxBytes},
 		{"invalid batch max events", mutateYAML("collector:\n  endpoints:", "collector:\n  batch_max_events: -1\n  endpoints:"), ErrInvalidBatchMaxEvents},
@@ -364,5 +376,17 @@ func TestParse_EventTypesSubset(t *testing.T) {
 	}
 	if len(cfg.EventTypes) != 5 || cfg.EventTypes[0] != "process_kprobe" {
 		t.Fatalf("EventTypes = %v", cfg.EventTypes)
+	}
+}
+
+// ADR 0043: IPv4 and bracketed IPv6 literals are both accepted.
+func TestParse_IPLiteralEndpoints(t *testing.T) {
+	y := mutateYAML("identity:\n", "identity:\n  spire_server: \"[fd00:20::20]:8081\"\n")
+	cfg, err := parse([]byte(replaceOnce(y, `endpoints: ["10.20.0.10:8443"]`, `endpoints: ["10.20.0.10:8443", "[fd00:20::11]:8443"]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ControllerEndpoints) != 2 || cfg.SPIREServer != "[fd00:20::20]:8081" {
+		t.Fatalf("cfg = %+v", cfg)
 	}
 }
