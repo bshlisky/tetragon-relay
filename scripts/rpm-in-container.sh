@@ -18,7 +18,7 @@ export SOURCE_DATE_EPOCH
 log() { printf '\n== %s ==\n' "$*"; }
 
 log "build dependencies"
-dnf -y -q install rpm-build rpmdevtools systemd-rpm-macros selinux-policy-devel bzip2 cpio diffutils findutils >/dev/null
+dnf -y -q install rpm-build rpmdevtools systemd-rpm-macros systemd-devel selinux-policy-devel bzip2 cpio diffutils findutils >/dev/null
 cat /etc/rocky-release
 rpm -q rpm-build systemd-rpm-macros selinux-policy-devel
 

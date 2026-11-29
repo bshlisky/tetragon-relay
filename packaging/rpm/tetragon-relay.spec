@@ -47,6 +47,7 @@ ExclusiveArch:  x86_64
 # The pinned Go toolchain (go1.27.4) is installed by scripts/build-rpm.sh,
 # sha256-verified; it is not a distribution package.
 BuildRequires:  systemd-rpm-macros
+BuildRequires:  pkgconfig(systemd)
 %if %{without lab}
 BuildRequires:  selinux-policy-devel
 BuildRequires:  bzip2
