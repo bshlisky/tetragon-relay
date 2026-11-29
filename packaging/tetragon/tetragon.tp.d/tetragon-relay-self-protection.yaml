@@ -1,0 +1,107 @@
+# /etc/tetragon/tetragon.tp.d/tetragon-relay-self-protection.yaml
+#
+# Baseline self-protection policy (architecture 8.11, step 8a C3). Shipped
+# by the tetragon-relay RPM in Tetragon's policy directory but NOT under
+# relay/: it is not relay-managed, relayd never loads, unloads or
+# reconciles it, and it is not part of the LKG. Its name does not match
+# relayd's managed-name pattern and it carries no relay-managed domain.
+#
+# Observe only: every selector's action is Post. The events are
+# process_kprobe events, which relayd's telemetry classifies as security
+# (ADR 0039) and no signed telemetry policy can deny.
+#
+# What it reports:
+#  - a signal, or a ptrace attach, whose target is relayd or tetragon. The
+#    target is matched by its task comm (the kernel's 16-byte name, set at
+#    exec from the binary's basename), resolved in BPF from the
+#    task_struct argument with `resolve:` (as v1.8.0's own
+#    examples/tracingpolicy/lsm_track_grandparent.yml does). A process can
+#    rename its own comm but not another process's.
+#  - a write to the relay's or Tetragon's configuration and state, by any
+#    binary other than relayd and Tetragon themselves (which write their
+#    own state all the time).
+#
+# Limits (step 8a report, section 12; measured on the lab VM in 8b): the
+# write check is security_file_permission with MAY_WRITE, so unlink and
+# rename of these files are not reported here (auditd's watches cover
+# them, 9.2), and the comm match also reports a process merely named
+# "relayd" or "tetragon".
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "tetragon-relay-self-protection"
+spec:
+  kprobes:
+  # int security_task_kill(struct task_struct *p, struct kernel_siginfo *info,
+  #                        int sig, const struct cred *cred)
+  - call: "security_task_kill"
+    syscall: false
+    args:
+    - index: 0
+      type: "string"
+      resolve: "comm"
+    - index: 2
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values:
+        - "relayd"
+        - "relayd-e3"
+        - "tetragon"
+      matchActions:
+      - action: Post
+  # int security_ptrace_access_check(struct task_struct *child, unsigned int mode)
+  - call: "security_ptrace_access_check"
+    syscall: false
+    args:
+    - index: 0
+      type: "string"
+      resolve: "comm"
+    - index: 1
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values:
+        - "relayd"
+        - "relayd-e3"
+        - "tetragon"
+      matchActions:
+      - action: Post
+  # int security_file_permission(struct file *file, int mask)
+  - call: "security_file_permission"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    - index: 1
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/etc/tetragon"
+        - "/etc/tetragon-relay"
+        - "/var/lib/tetragon-relay"
+        - "/var/spool/tetragon-relay"
+        - "/usr/lib/tetragon-relay"
+        - "/usr/libexec/tetragon-relay"
+        - "/usr/local/bin/tetragon"
+        - "/usr/local/lib/tetragon"
+        - "/var/lib/tetragon"
+      - index: 1
+        operator: "Mask"
+        values:
+        - "2" # MAY_WRITE
+      matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/libexec/tetragon-relay/relayd"
+        - "/usr/libexec/tetragon-relay/relayd-e3"
+        - "/usr/local/bin/tetragon"
+      matchActions:
+      - action: Post

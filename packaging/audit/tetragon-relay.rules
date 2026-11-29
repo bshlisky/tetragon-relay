@@ -1,0 +1,23 @@
+## /etc/audit/rules.d/tetragon-relay.rules (architecture 9.2, step 8a C5).
+## Loaded by augenrules at auditd start. Keys start with tetragon-relay.
+
+## bpf() by anything other than the Tetragon binary. Only privileged
+## processes can call bpf() on RHEL 9 (kernel.unprivileged_bpf_disabled);
+## any other caller is a competing loader or an attacker probing.
+-a always,exit -F arch=b64 -S bpf -F exe!=/usr/local/bin/tetragon -k tetragon-relay-bpf
+-a always,exit -F arch=b32 -S bpf -F exe!=/usr/local/bin/tetragon -k tetragon-relay-bpf
+
+## Writes and attribute changes under Tetragon's and the relay's
+## configuration (including Tetragon's policy directory, relay.yaml, the
+## trust root and the relay's Tetragon options).
+-w /etc/tetragon/ -p wa -k tetragon-relay-config
+-w /etc/tetragon-relay/ -p wa -k tetragon-relay-config
+-w /usr/lib/tetragon-relay/ -p wa -k tetragon-relay-config
+
+## The relay unit, its generator, Tetragon's relay drop-in, and admin
+## drop-ins (anything under /etc/systemd/system, which is also where
+## enable/disable links live).
+-w /usr/lib/systemd/system/tetragon-relay.service -p wa -k tetragon-relay-unit
+-w /usr/lib/systemd/system/tetragon.service.d/ -p wa -k tetragon-relay-unit
+-w /usr/lib/systemd/system-generators/tetragon-relay-generator -p wa -k tetragon-relay-unit
+-w /etc/systemd/system/ -p wa -k tetragon-relay-unit

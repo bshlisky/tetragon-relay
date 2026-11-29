@@ -1,0 +1,5 @@
+# /usr/lib/sysusers.d/tetragon-relay.conf (step 8a C2; sysusers.d(5)).
+# relayd's user and group. The group also owns relay.yaml (0640), the
+# persisted-policy directory (2770) and Tetragon's socket (0660). TPM
+# access comes from the unit's SupplementaryGroups=tss, not membership.
+u tetragon-relay - "Tetragon relay agent" /var/lib/tetragon-relay /sbin/nologin

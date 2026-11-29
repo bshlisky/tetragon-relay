@@ -1,0 +1,219 @@
+policy_module(tetragon_relay, 0.8.0)
+
+########################################
+#
+# tetragon_relay: relayd's confined domain (architecture 8.8, step 8a D).
+#
+# Every allow rule below carries the reason relayd needs it, from what the
+# code does (step 8a report section 12). Runtime denials are measured on
+# the lab VM in step 8b; the report lists the rules expected to move.
+#
+# Not granted, and asserted with neverallow at the end so a build that
+# grants them fails: execmem, exec of any binary, ptrace, bpf,
+# sys_admin (and every other capability relayd's unit drops), connecting
+# to any unix socket but Tetragon's, systemd's notify socket and the
+# journal, and writing files outside relayd's own state, spool and policy
+# directories.
+#
+# relay-probe (the unit's root ExecStartPre lines) is not confined by this
+# module: it runs in the domain init gives /usr/libexec binaries
+# (unconfined_service_t on RHEL 9). Confining it is listed for 8b.
+#
+
+## relayd
+type relay_t;
+type relay_exec_t;
+init_daemon_domain(relay_t, relay_exec_t)
+
+## /etc/tetragon-relay: relay.yaml and the trust directory (read only).
+type relay_conf_t;
+files_config_file(relay_conf_t)
+
+## /var/lib/tetragon-relay: the store, LKG, identity, sentinel files.
+type relay_var_lib_t;
+files_type(relay_var_lib_t)
+
+## /var/spool/tetragon-relay: the telemetry spool.
+type relay_spool_t;
+files_type(relay_spool_t)
+
+## /etc/tetragon/tetragon.tp.d/relay: persisted relay-managed policies.
+type relay_policy_t;
+files_type(relay_policy_t)
+
+## /run/tetragon-relay: the unit's RuntimeDirectory (host-facts.json,
+## written by relay-probe as root, read by relayd).
+type relay_var_run_t;
+files_pid_file(relay_var_run_t)
+
+## Tetragon's daemon and its socket directory. Tetragon ships no SELinux
+## policy; without these it runs as unconfined_service_t and its socket
+## is var_run_t, and relayd's peer check (SO_PEERSEC type tetragon_t,
+## socket label tetragon_var_run_t; internal/tetra) could not tell
+## Tetragon from any other unconfined service. tetragon_t is an
+## unconfined domain: this module names Tetragon, it does not confine it.
+type tetragon_t;
+type tetragon_exec_t;
+init_daemon_domain(tetragon_t, tetragon_exec_t)
+type tetragon_var_run_t;
+files_pid_file(tetragon_var_run_t)
+
+## The relay's network peers (named ports, architecture 8.8 and 3.2).
+type relay_ctrl_port_t;
+corenet_port(relay_ctrl_port_t)
+type relay_otlp_port_t;
+corenet_port(relay_otlp_port_t)
+type relay_spire_port_t;
+corenet_port(relay_spire_port_t)
+
+require {
+	type tpm_device_t;
+	type init_t;
+	type init_var_run_t;
+	type syslogd_t;
+	attribute domain;
+	attribute file_type;
+	attribute unconfined_domain_type;
+	class bpf { map_create map_read map_write prog_load prog_run };
+}
+
+########################################
+#
+# tetragon_t: unconfined, with the socket directory transition.
+#
+
+unconfined_domain(tetragon_t)
+# Tetragon creates /var/run/tetragon/tetragon.sock. The package's
+# tmpfiles.d entry creates /run/tetragon labeled tetragon_var_run_t, and a
+# directory or socket Tetragon creates under /run gets the type too.
+files_pid_filetrans(tetragon_t, tetragon_var_run_t, { dir sock_file })
+# tetragon.service's ExecStartPost (tetragon-socket-perms) runs in
+# tetragon_t's unit context and chowns the socket: covered by unconfined.
+
+########################################
+#
+# relay_t
+#
+
+# Go runtime: signals to itself (goroutine preemption uses SIGURG), its
+# own threads and scheduling, pipes it creates.
+allow relay_t self:process { signal_perms getsched };
+allow relay_t self:fifo_file rw_fifo_file_perms;
+
+# /proc/self/exe (Hello.agent_build_digest hashes the running binary,
+# cmd/relayd/session.go), /proc/self/cgroup (its own cgroup path for
+# cpu.stat, cmd/relayd/cgroupstat.go), and the Go runtime's own /proc/self
+# reads.
+allow relay_t self:dir list_dir_perms;
+allow relay_t self:file read_file_perms;
+allow relay_t self:lnk_file read_lnk_file_perms;
+allow relay_t relay_exec_t:file read_file_perms;
+
+# The Go runtime reads /sys/kernel/mm/transparent_hugepage/hpage_pmd_size
+# at start.
+dev_read_sysfs(relay_t)
+
+# cgroup v2: its own cpu.stat (health-window CPU, F0.2), Tetragon's unit
+# memory.current (G2, cmd/relayd/cgroupstat.go) and cgroup.procs (the
+# Tetragon socket peer's cgroup check, internal/tetra/peercgroup_linux.go),
+# plus statfs of /sys/fs/cgroup. Read only.
+fs_getattr_cgroup(relay_t)
+fs_search_cgroup_dirs(relay_t)
+fs_read_cgroup_files(relay_t)
+
+# relay.yaml and /etc/tetragon-relay/trust (config.Load, trust root,
+# enrollment trust bundle). Read only.
+files_search_etc(relay_t)
+read_files_pattern(relay_t, relay_conf_t, relay_conf_t)
+list_dirs_pattern(relay_t, relay_conf_t, relay_conf_t)
+
+# /etc/group: relay.yaml's and the Tetragon socket's group check resolve
+# "tetragon-relay" (os/user, pure Go: reads /etc/group directly).
+auth_read_passwd(relay_t)
+
+# The store (internal/store: index, blobs, generation), the identity, and
+# the health window's sentinel files (/var/lib/tetragon-relay/sentinel).
+files_search_var_lib(relay_t)
+manage_dirs_pattern(relay_t, relay_var_lib_t, relay_var_lib_t)
+manage_files_pattern(relay_t, relay_var_lib_t, relay_var_lib_t)
+
+# The telemetry spool (internal/telemetry/spool.go).
+files_search_spool(relay_t)
+manage_dirs_pattern(relay_t, relay_spool_t, relay_spool_t)
+manage_files_pattern(relay_t, relay_spool_t, relay_spool_t)
+
+# Persisted relay-managed policies (internal/apply/persist.go: staging
+# directory, rename into place, remove stale files). Reaching the
+# directory means searching Tetragon's etc_t parent, nothing more.
+manage_dirs_pattern(relay_t, relay_policy_t, relay_policy_t)
+manage_files_pattern(relay_t, relay_policy_t, relay_policy_t)
+
+# /run/tetragon-relay/host-facts.json (internal/hostprobe). Read only.
+files_search_pids(relay_t)
+read_files_pattern(relay_t, relay_var_run_t, relay_var_run_t)
+list_dirs_pattern(relay_t, relay_var_run_t, relay_var_run_t)
+
+# The TPM resource manager, /dev/tpmrm0 (store key sealing, NV counter,
+# host signing key; internal/tpm).
+dev_list_all_dev_nodes(relay_t)
+allow relay_t tpm_device_t:chr_file rw_chr_file_perms;
+
+# Tetragon's socket: lstat it (owner, mode, label: internal/tetra
+# socket_verify), connect, and nothing else in Tetragon's domain.
+allow relay_t tetragon_var_run_t:dir search_dir_perms;
+allow relay_t tetragon_var_run_t:sock_file { getattr write };
+allow relay_t tetragon_t:unix_stream_socket connectto;
+allow relay_t self:unix_stream_socket create_stream_socket_perms;
+
+# sd_notify: READY=1 and WATCHDOG=1 to $NOTIFY_SOCKET (cmd/relayd/sdnotify.go).
+allow relay_t self:unix_dgram_socket create_socket_perms;
+allow relay_t init_var_run_t:dir search_dir_perms;
+allow relay_t init_var_run_t:sock_file write;
+allow relay_t init_t:unix_dgram_socket sendto;
+
+# The journal: the audit trail is JSON on stderr (ADR 0033), a stream
+# socket journald hands the unit.
+logging_send_syslog_msg(relay_t)
+allow relay_t syslogd_t:unix_stream_socket { getattr read write ioctl };
+
+# TCP to the controller, the collector and the SPIRE server, on their
+# named ports only (no DNS: endpoints are IP literals, ADR 0043).
+allow relay_t self:tcp_socket create_stream_socket_perms;
+allow relay_t relay_ctrl_port_t:tcp_socket name_connect;
+allow relay_t relay_otlp_port_t:tcp_socket name_connect;
+allow relay_t relay_spire_port_t:tcp_socket name_connect;
+corenet_tcp_sendrecv_generic_if(relay_t)
+corenet_tcp_sendrecv_generic_node(relay_t)
+
+# Time zone data (Go's time package, for log timestamps in local time).
+miscfiles_read_localization(relay_t)
+
+########################################
+#
+# Tetragon reads the persisted relay policies at its start (architecture
+# 8.8); nothing else of relayd's.
+#
+allow tetragon_t relay_policy_t:dir list_dir_perms;
+allow tetragon_t relay_policy_t:file read_file_perms;
+
+########################################
+#
+# Not granted (architecture 8.8). A build or install that grants any of
+# these fails: semodule links with expand-check=1 in CI, and sesearch
+# checks the result (scripts/selinux-check.sh).
+#
+neverallow relay_t self:process { execmem execstack execheap ptrace };
+neverallow relay_t domain:process ptrace;
+neverallow relay_t file_type:file execute_no_trans;
+neverallow relay_t { file_type -relay_exec_t }:file execute;
+neverallow relay_t self:bpf { map_create map_read map_write prog_load prog_run };
+neverallow relay_t self:capability { sys_admin sys_ptrace sys_module net_admin dac_override dac_read_search setuid setgid };
+neverallow relay_t self:capability2 { bpf perfmon };
+neverallow relay_t { domain -tetragon_t -init_t -syslogd_t -relay_t }:unix_stream_socket connectto;
+neverallow relay_t { file_type -relay_var_lib_t -relay_spool_t -relay_policy_t }:file { write append create unlink rename setattr };
+
+# Nothing but relayd (and the unconfined admin and package-manager
+# domains, which the targeted policy lets manage every file type; confined
+# admins, staff_u/sysadm_r, are what close that, install.md) writes the
+# persisted relay policies.
+neverallow ~{ relay_t unconfined_domain_type } relay_policy_t:file { write append create unlink };

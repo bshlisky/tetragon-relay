@@ -1,0 +1,10 @@
+# File contexts for the tetragon_relay module (architecture 8.5, 8.8).
+/usr/libexec/tetragon-relay/relayd          --  gen_context(system_u:object_r:relay_exec_t,s0)
+/etc/tetragon-relay(/.*)?                       gen_context(system_u:object_r:relay_conf_t,s0)
+/var/lib/tetragon-relay(/.*)?                   gen_context(system_u:object_r:relay_var_lib_t,s0)
+/var/spool/tetragon-relay(/.*)?                 gen_context(system_u:object_r:relay_spool_t,s0)
+/etc/tetragon/tetragon\.tp\.d/relay(/.*)?       gen_context(system_u:object_r:relay_policy_t,s0)
+/run/tetragon-relay(/.*)?                       gen_context(system_u:object_r:relay_var_run_t,s0)
+# Tetragon v1.8.0 as the pinned tarball's install.sh installs it.
+/usr/local/bin/tetragon                     --  gen_context(system_u:object_r:tetragon_exec_t,s0)
+/run/tetragon(/.*)?                             gen_context(system_u:object_r:tetragon_var_run_t,s0)

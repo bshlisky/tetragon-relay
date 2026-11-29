@@ -1,0 +1,99 @@
+name: packaging
+
+# Step 8a Parts C and D: the RPMs (production, SELinux, lab) built in a
+# Rocky Linux 9 container, checked, installed and removed there; and the
+# Tetragon configuration they ship exercised on a real systemd host with
+# Tetragon v1.8.0 installed by its pinned tarball's own install.sh.
+# Minutes, not the hour of the ci workflow, and independent of it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the RPMs in rockylinux:9 (twice for the payload check; plus lab)
+        run: scripts/build-rpm.sh dist/rpm
+
+      - name: SBOM of the production payload (SPDX JSON, Go module build info)
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: dist/rpm/payload/prod
+          format: spdx-json
+          output-file: dist/rpm/sbom-tetragon-relay.spdx.json
+          upload-artifact: false
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist/rpm
+          sha256sum rpms/*.rpm sbom-tetragon-relay.spdx.json | tee SHA256SUMS
+          grep -c '"SPDXID"' sbom-tetragon-relay.spdx.json
+
+      - name: Upload RPMs, SBOM and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tetragon-relay-rpms
+          path: |
+            dist/rpm/rpms/
+            dist/rpm/sbom-tetragon-relay.spdx.json
+            dist/rpm/SHA256SUMS
+          if-no-files-found: error
+
+  rpm-install:
+    needs: rpm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tetragon-relay-rpms
+          path: dist
+      - name: Install, check (files, SELinux static checks), rpm -e, in rockylinux:9
+        run: |
+          set -euo pipefail
+          docker run --rm -v "${PWD}:/src:ro" -v "${PWD}/dist/rpms:/rpms:ro" docker.io/library/rockylinux:9 bash /src/scripts/rpm-install-test.sh
+
+  tetragon-host:
+    needs: rpm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TETRAGON_VERSION: v1.8.0
+      TETRAGON_TARBALL_SHA256: "e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tetragon-relay-rpms
+          path: dist
+      - name: Download and verify the Tetragon release tarball
+        run: |
+          set -euo pipefail
+          url="https://github.com/cilium/tetragon/releases/download/${TETRAGON_VERSION}/tetragon-${TETRAGON_VERSION}-amd64.tar.gz"
+          curl -fsSL -o tetragon.tar.gz "$url"
+          echo "${TETRAGON_TARBALL_SHA256}  tetragon.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/tetragon-install
+          tar -xzf tetragon.tar.gz -C /tmp/tetragon-install
+          echo "TARDIR=/tmp/tetragon-install/tetragon-${TETRAGON_VERSION}-amd64" >> "$GITHUB_ENV"
+      - name: Tools
+        run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rpm2cpio cpio strace >/dev/null
+      - name: Tetragon configuration, keep-sensors-on-exit, auditd (V1-V10)
+        run: bash scripts/tetragon-host-test.sh "${TARDIR}" "$(ls dist/rpms/tetragon-relay-0*.x86_64.rpm)"
+      - name: Tetragon journal
+        if: always()
+        run: sudo journalctl -u tetragon.service --no-pager | tail -n 300 || true

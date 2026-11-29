@@ -1,0 +1,39 @@
+## <summary>Tetragon relay agent (relayd) and the Tetragon types it depends on.</summary>
+
+########################################
+## <summary>
+##	Read the persisted relay-managed Tetragon policies.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`tetragon_relay_read_policies',`
+	gen_require(`
+		type relay_policy_t;
+	')
+
+	list_dirs_pattern($1, relay_policy_t, relay_policy_t)
+	read_files_pattern($1, relay_policy_t, relay_policy_t)
+')
+
+########################################
+## <summary>
+##	Read relayd's configuration (relay.yaml, trust directory).
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`tetragon_relay_read_config',`
+	gen_require(`
+		type relay_conf_t;
+	')
+
+	list_dirs_pattern($1, relay_conf_t, relay_conf_t)
+	read_files_pattern($1, relay_conf_t, relay_conf_t)
+')

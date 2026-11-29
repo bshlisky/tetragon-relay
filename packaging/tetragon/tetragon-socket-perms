@@ -1,0 +1,19 @@
+#!/bin/bash
+# /usr/libexec/tetragon-relay/tetragon-socket-perms: tetragon.service's
+# ExecStartPost (architecture 8.9). Waits for Tetragon's unix socket, then
+# sets root:tetragon-relay 0660. Tetragon creates it as root with mode
+# 0755 under umask 022, so no unprivileged process can connect before
+# this runs (connect(2) needs write permission). Fails the start (and so
+# the unit) if the socket never appears or is not a socket.
+set -euo pipefail
+sock=/var/run/tetragon/tetragon.sock
+for _ in $(seq 1 120); do
+	if [ -S "${sock}" ] && [ ! -L "${sock}" ]; then
+		chown root:tetragon-relay "${sock}"
+		chmod 0660 "${sock}"
+		exit 0
+	fi
+	sleep 0.5
+done
+echo "tetragon-socket-perms: ${sock} did not appear within 60 s" >&2
+exit 1

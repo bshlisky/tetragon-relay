@@ -1,0 +1,31 @@
+# /etc/tetragon-relay/relay.yaml -- EXAMPLE. Edit every REPLACE value.
+#
+# As shipped this file FAILS validation on purpose (step 8a C2): relayd
+# refuses to start, and the network allow-list generator writes nothing,
+# so an unconfigured install never connects anywhere. See
+# /usr/share/doc/tetragon-relay/install.md.
+#
+# Endpoints are IP literals only, IPv4 "a.b.c.d:port" or IPv6 "[v6]:port"
+# (ADR 0043): no host names. After editing, run `systemctl daemon-reload`
+# (regenerates the network allow-list) and then restart tetragon-relay.
+#
+# Mode 0640, owner root, group tetragon-relay. relayd refuses anything
+# else.
+host:
+  # This host's UUID (lowercase, 8-4-4-4-12), as enrolled in inventory.
+  uuid: "REPLACE-WITH-HOST-UUID"
+  allowed_scopes: ["REPLACE-WITH-SCOPE"]
+controller:
+  endpoints: ["REPLACE-CONTROLLER-IP:8443"]
+  spiffe_id: "spiffe://REPLACE-TRUST-DOMAIN/mgmt/controller"
+collector:
+  endpoints: ["REPLACE-COLLECTOR-IP:4317"]
+  spiffe_id: "spiffe://REPLACE-TRUST-DOMAIN/mgmt/collector"
+identity:
+  provider: spire
+  trust_domain: "REPLACE-TRUST-DOMAIN"
+  spire_server: "REPLACE-SPIRE-SERVER-IP:8081"
+  trust_bundle: /etc/tetragon-relay/trust/spire-bundle.pem
+tetragon:
+  socket: unix:///var/run/tetragon/tetragon.sock
+  persist_dir: /etc/tetragon/tetragon.tp.d/relay

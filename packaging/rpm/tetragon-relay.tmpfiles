@@ -1,0 +1,13 @@
+# /usr/lib/tmpfiles.d/tetragon-relay.conf (step 8a C2; tmpfiles.d(5)).
+# systemd-tmpfiles labels what it creates from the policy's file contexts
+# (the tetragon-relay-selinux module's tetragon_relay.fc), so each path
+# gets its SELinux type here too. relayd refuses to start if the state
+# directory's owner or mode is wrong (internal/store).
+#
+# Type Path                               Mode User           Group          Age
+d     /var/lib/tetragon-relay              0700 tetragon-relay tetragon-relay -
+d     /var/spool/tetragon-relay            0700 tetragon-relay tetragon-relay -
+d     /etc/tetragon/tetragon.tp.d/relay    2770 root           tetragon-relay -
+# Tetragon creates its socket here; created ahead of Tetragon so the
+# directory (and so the socket in it) carries tetragon_var_run_t.
+d     /run/tetragon                        0755 root           root           -
