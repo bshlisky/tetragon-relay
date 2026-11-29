@@ -81,6 +81,11 @@ from Tetragon's `GetHealth` plus the agent's own process liveness (not yet imple
 this repository; step 6). `telemetry_last_seq`/`telemetry_backlog` describe the separate
 telemetry pipeline (architecture section 10), not this stream.
 
+**Treat any heartbeat gap as possible enforcement loss** (SILENT after 45 s, then LOST
+after 120 s, architecture 6.3 and 10.4): with Tetragon v1.8.0 a kill policy doesn't
+enforce from Tetragon's exit until it is ready again, and relayd is down while Tetragon
+is (ADR 0045, ADR 0046).
+
 ### 1.5 `ApplyResult`, `control.proto:77-87`
 
 Sent exactly once per `PolicyBundle` the agent receives, whatever the outcome, including
