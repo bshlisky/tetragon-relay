@@ -53,6 +53,16 @@ func (c *Capabilities) UsrmergeOK() bool {
 	return c.facts.UsrmergeOK
 }
 
+// TetragonUnitPresent reports whether tetragon.service exists (step 8a
+// C4); false when the facts are missing or stale. Like UsrmergeOK it
+// gates whether enforcement bundles may be applied at all.
+func (c *Capabilities) TetragonUnitPresent() bool {
+	if c.failClosed {
+		return false
+	}
+	return c.facts.TetragonUnitPresent
+}
+
 // TetragonEnvCollection reports the host fact (F4), or
 // EnvCollectionUnknown when the facts are missing or stale or the value is
 // not one of the three known ones.

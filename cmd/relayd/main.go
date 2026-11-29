@@ -365,6 +365,11 @@ func run(configPath string, auditor *agentAuditor) error {
 		auditor.Record(agent.AuditEvent{Step: "telemetry_policy_restore_failed", Detail: "the persisted telemetry policy does not rebuild; telemetry stays off rather than drop its redaction", Err: tpErr})
 		alerter.Raise(controlv1.Alert_GUARDRAIL_REJECT, "persisted telemetry policy does not rebuild; telemetry is off until a new one is applied: "+tpErr.Error())
 	}
+	if fresh && !hostCaps.TetragonUnitPresent() {
+		// Step 8a C4: the relay unit binds to tetragon.service; without
+		// it, enforcement bundles are refused (monitor still applies).
+		auditor.Record(agent.AuditEvent{Step: "tetragon_unit_missing", Detail: "relay-probe found no tetragon.service unit; enforcement bundles are refused"})
+	}
 	worker, err := agent.NewApplyWorker(agent.ApplyWorkerConfig{
 		Deps: agent.BundleDeps{
 			Store:          startupResult.Store,
@@ -375,7 +380,7 @@ func run(configPath string, auditor *agentAuditor) error {
 			Reconciler:     engine,
 			Version:        tetraClient,
 			HostCaps:       hostCaps,
-			EnforceAllowed: fresh && hostCaps.UsrmergeOK(),
+			EnforceAllowed: fresh && hostCaps.UsrmergeOK() && hostCaps.TetragonUnitPresent(),
 			Crypto:         startupResult.Capabilities,
 			HostUUID:       cfg.HostUUID,
 			AllowedScopes:  cfg.AllowedScopes,

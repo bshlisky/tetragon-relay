@@ -26,6 +26,8 @@ func validFacts(bootID string) *HostFacts {
 		SELinuxMode:          "enforcing",
 		TetragonBinaryPath:   "/usr/local/bin/tetragon",
 		TetragonBinarySHA256: "deadbeef",
+		TetragonUnitPresent:  true,
+		TetragonUnitPath:     "/usr/lib/systemd/system/tetragon.service",
 	}
 }
 
@@ -64,7 +66,7 @@ func TestLoad_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !c.KprobeOverride() || !c.LSMBPF() || !c.UsrmergeOK() {
+	if !c.KprobeOverride() || !c.LSMBPF() || !c.UsrmergeOK() || !c.TetragonUnitPresent() {
 		t.Fatalf("capabilities not reported as available: %+v", c)
 	}
 	facts, ok := c.Facts()
@@ -162,6 +164,9 @@ func assertFailClosed(t *testing.T, c *Capabilities) {
 	}
 	if c.UsrmergeOK() {
 		t.Error("UsrmergeOK() true for a fail-closed Capabilities")
+	}
+	if c.TetragonUnitPresent() {
+		t.Error("TetragonUnitPresent() true for a fail-closed Capabilities")
 	}
 	if _, ok := c.Facts(); ok {
 		t.Error("Facts() ok=true for a fail-closed Capabilities")

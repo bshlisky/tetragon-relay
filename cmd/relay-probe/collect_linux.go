@@ -164,6 +164,7 @@ func collect(tetragonBinaryPath string) (*hostprobe.HostFacts, error) {
 	}
 
 	envCollection, envSource := readTetragonEnvCollection(tetragonBinaryPath)
+	unitPresent, unitPath := findTetragonUnit("/")
 
 	return &hostprobe.HostFacts{
 		SchemaVersion:        hostprobe.HostFactsSchemaVersion,
@@ -184,5 +185,8 @@ func collect(tetragonBinaryPath string) (*hostprobe.HostFacts, error) {
 
 		TetragonEnvCollection:       envCollection,
 		TetragonEnvCollectionSource: envSource,
+
+		TetragonUnitPresent: unitPresent,
+		TetragonUnitPath:    unitPath,
 	}, nil
 }

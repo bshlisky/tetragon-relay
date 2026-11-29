@@ -113,4 +113,13 @@ type HostFacts struct {
 	// "flag", "env", "conf.d:/etc/tetragon/tetragon.conf.d", "default",
 	// or why it is unknown).
 	TetragonEnvCollectionSource string `json:"tetragon_env_collection_source,omitempty"`
+
+	// TetragonUnitPresent reports whether a unit file named exactly
+	// tetragon.service exists, not masked, in one of systemd's unit
+	// directories (step 8a C4): the relay unit's BindsTo= names it, and
+	// the Tetragon tarball is not an RPM the package can depend on. false
+	// refuses enforcement bundles, like a usrmerge failure.
+	TetragonUnitPresent bool `json:"tetragon_unit_present"`
+	// TetragonUnitPath is the unit file found, or why none was.
+	TetragonUnitPath string `json:"tetragon_unit_path,omitempty"`
 }
