@@ -14,6 +14,9 @@ import (
 // Reconciler is the subset of *apply.Engine reconcile needs.
 type Reconciler interface {
 	Reconcile(ctx context.Context, reassertOnDrift bool) (*apply.DriftReport, error)
+	// WaitSettled waits for Tetragon to be ready with a stable loaded set
+	// (J2); a bounded wait, after which the caller reconciles anyway.
+	WaitSettled(ctx context.Context) error
 }
 
 var _ Reconciler = (*apply.Engine)(nil)
@@ -70,12 +73,23 @@ func (w *ApplyWorker) processReconcile(ctx context.Context, restarted bool) {
 	if restarted {
 		w.driftReasserted = false
 	}
+	// J2: the first cycle (relayd just started, possibly by Upholds= right
+	// after Tetragon) and the first after a Tetragon restart must not see a
+	// half-loaded Tetragon, or the directory copies it is still loading
+	// would look missing and be added a second time.
+	if restarted || !w.reconcileSettled {
+		if err := d.Reconciler.WaitSettled(ctx); err != nil {
+			w.cfg.Auditor.Record(AuditEvent{Step: "reconcile_settle_timeout", Detail: "reconciling anyway", Err: err})
+		}
+		w.reconcileSettled = true
+	}
 	w.checkTelemetryPolicyExpiry(w.cfg.Clock())
 	report, err := d.Reconciler.Reconcile(ctx, false)
 	if err != nil {
 		w.cfg.Auditor.Record(AuditEvent{Step: "reconcile_failed", Err: err})
 		return
 	}
+	w.foreignAlert(report)
 	state := w.cfg.SM.Current()
 	if report.InSync {
 		if state == StateDrift {
@@ -122,6 +136,19 @@ func (w *ApplyWorker) processReconcile(ctx context.Context, restarted bool) {
 	if state == StateDrift {
 		w.fire(EventReassertFails)
 	}
+}
+
+// foreignAlert raises Alert{DRIFT} for every loaded policy that carries a
+// relay-pattern name but is neither relay-managed nor adoptable (J2):
+// every cycle, rate-limited by the Alerter. relayd never unloads it, and
+// it doesn't change the agent's state: re-asserting can't remove it.
+func (w *ApplyWorker) foreignAlert(report *apply.DriftReport) {
+	if len(report.Foreign) == 0 {
+		return
+	}
+	detail := fmt.Sprintf("%s policies=[%s]", apply.ForeignPolicyDetail, strings.Join(report.Foreign, ","))
+	w.cfg.Auditor.Record(AuditEvent{Step: "foreign_policy_with_relay_name", Detail: detail})
+	w.cfg.Alerter.Raise(controlv1.Alert_DRIFT, detail)
 }
 
 // driftDetail names both digests (D2): the LKG bundle's digest (SHA-256

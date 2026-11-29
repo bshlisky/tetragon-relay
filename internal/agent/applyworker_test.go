@@ -78,6 +78,22 @@ type scriptedEngine struct {
 	reconcileErr  error
 	reconcileCall int
 	reassertCalls int
+	// settles counts WaitSettled calls; settleErr is what they return.
+	settles   int
+	settleErr error
+}
+
+func (e *scriptedEngine) WaitSettled(context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.settles++
+	return e.settleErr
+}
+
+func (p *pipeline) settles() int {
+	p.engine.mu.Lock()
+	defer p.engine.mu.Unlock()
+	return p.engine.settles
 }
 
 func (e *scriptedEngine) Reconcile(_ context.Context, reassert bool) (*apply.DriftReport, error) {
@@ -789,6 +805,49 @@ func TestReconcile_ErrorAndTamperedStore(t *testing.T) {
 	}
 	if p.reconcileCalls() != before {
 		t.Fatal("reconcile ran against a TAMPERED store")
+	}
+}
+
+// J2: the first cycle and the first after a Tetragon restart wait for
+// Tetragon to settle; other cycles don't. A settle timeout is audited and
+// the cycle reconciles anyway.
+func TestReconcile_SettlesFirstAndAfterRestart(t *testing.T) {
+	p := newPipeline(t, pipelineOpts{status: apply.StatusApplied})
+	p.engine.mu.Lock()
+	p.engine.settleErr = apply.ErrNotSettled
+	p.engine.reports = []*apply.DriftReport{{InSync: true}}
+	p.engine.mu.Unlock()
+	p.cycle(false, 1)
+	if p.settles() != 1 || !p.auditor.has("reconcile_settle_timeout") {
+		t.Fatalf("first cycle: settles = %d, settle timeout audited = %t; want 1, true", p.settles(), p.auditor.has("reconcile_settle_timeout"))
+	}
+	p.cycle(false, 2)
+	if p.settles() != 1 {
+		t.Fatalf("periodic cycle settled again: %d", p.settles())
+	}
+	p.cycle(true, 3)
+	if p.settles() != 2 {
+		t.Fatalf("restart cycle: settles = %d, want 2", p.settles())
+	}
+}
+
+// J2: a loaded policy with a relay name that relayd can't adopt raises
+// Alert{DRIFT} foreign_policy_with_relay_name every cycle (rate-limited),
+// without changing the state or re-asserting.
+func TestReconcile_ForeignRelayNameAlertsEachCycle(t *testing.T) {
+	p := newPipeline(t, pipelineOpts{status: apply.StatusApplied})
+	p.engine.reports = []*apply.DriftReport{{InSync: true, Foreign: []string{"a-v1-0123abcd@static(persisted_file_mismatch)"}}}
+	p.cycle(false, 1)
+	a := p.nextAlert()
+	if a.GetKind() != controlv1.Alert_DRIFT || !strings.HasPrefix(a.GetDetail(), apply.ForeignPolicyDetail+" policies=[a-v1-0123abcd@static(persisted_file_mismatch)]") {
+		t.Fatalf("alert = %v", a)
+	}
+	if p.sm.Current() == agent.StateDrift || p.reasserts() != 0 {
+		t.Fatalf("state = %s, reasserts = %d; want no drift episode", p.sm.Current(), p.reasserts())
+	}
+	p.cycle(false, 2)
+	if !p.auditor.has("alert_suppressed") {
+		t.Fatal("the second cycle's alert was not raised (and rate-limited)")
 	}
 }
 

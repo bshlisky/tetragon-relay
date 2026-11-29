@@ -76,6 +76,8 @@ type ApplyWorker struct {
 	// Worker-goroutine-only reconcile state.
 	driftReasserted        bool
 	reconcileTamperAudited bool
+	// reconcileSettled: the first cycle has waited for Tetragon to settle (J2).
+	reconcileSettled bool
 	// tpExpires is the expiry of the telemetry policy in force (zero for
 	// the built-in default); worker goroutine only after Run starts.
 	tpExpires time.Time

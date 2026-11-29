@@ -255,7 +255,10 @@ reference since `ApplyResult.Status` is part of this step's proto contract.)
   itself (the TPM-backed private key never leaves the agent), not asserted.
 - Anything about host state the agent can determine itself — `Hello`/`Heartbeat`'s
   `loaded_digest` is computed from Tetragon's own `ListTracingPolicies` response, not from
-  anything the gateway told the agent it should be (architecture `6.4`).
+  anything the gateway told the agent it should be (architecture `6.4`). It covers every
+  loaded policy with a relay-pattern name in the `relay-managed` domain or in Tetragon's
+  `static` (directory-loaded) domain. The domain isn't part of it, so an adopted copy
+  leaves it unchanged, and a second copy of a name changes it.
 
 ## 8. Conformance checklist
 
@@ -377,7 +380,7 @@ Status refinements:
 
 | Kind | When | What to do |
 | --- | --- | --- |
-| `DRIFT` | A reconcile cycle (every 60 s, at agent start, and at once after a Tetragon restart) found Tetragon's relay-managed policies differing from the agent's LKG. `detail`: `lkg_bundle_digest=<hex> loaded_digest=<hex> missing=[...] unexpected=[...]`. The agent enters `DRIFT` and re-asserts LKG **once**; if that holds it returns to `STEADY` (no further alert). If it does not, it stays in `DRIFT` and alerts on every cycle (`still drifted after re-assert: ...`), subject to the rate limit. Also raised, together with `ROLLBACK_FAILED`, when a rollback fails (section 10.3). | Architecture 10.4: re-assert; quarantine if still mismatched after one cycle. |
+| `DRIFT` | A reconcile cycle (every 60 s, at agent start, and at once after a Tetragon restart) found Tetragon's relay-managed policies differing from the agent's LKG. `detail`: `lkg_bundle_digest=<hex> loaded_digest=<hex> missing=[...] unexpected=[...]`. The agent enters `DRIFT` and re-asserts LKG **once**; if that holds it returns to `STEADY` (no further alert). If it does not, it stays in `DRIFT` and alerts on every cycle (`still drifted after re-assert: ...`), subject to the rate limit. Also raised, together with `ROLLBACK_FAILED`, when a rollback fails (section 10.3). Also raised on every cycle (subject to the rate limit, with no state change and no re-assert) while a loaded policy has a relay-pattern name but is neither relay-managed nor adoptable: `detail`: `foreign_policy_with_relay_name policies=[<name>@<domain>(<reason>),...]`, reason one of `not_directory_loaded`, `not_in_lkg`, `more_than_one_copy`, `persisted_file_mismatch`. The agent never unloads such a policy; someone put it there. After a Tetragon restart the agent adopts its own directory-loaded copies (domain `static`) when their name is in the LKG, their persisted file is exactly what the agent wrote, and no other copy is loaded (step-08a-decisions.md J2). | Architecture 10.4: re-assert; quarantine if still mismatched after one cycle. |
 | `TETRAGON_UNHEALTHY` | Tetragon's `GetHealth` is not serving (checked every 5 s), or Tetragon restarted (detected as a new process behind its socket). | Architecture 10.4: quarantine if repeated 3x in 10 min. |
 | `TRUST_EXPIRED` | The agent's current trust root is expired: once per connection (after HelloAck) and again daily while it stays expired. Every bundle is rejected meanwhile (`REJECTED_SIGNATURE`, reason `trust root metadata has expired`); LKG stays enforced. | Send a `TrustUpdate`. |
 | `TAMPER` | The agent's store was found TAMPERED while running (a bundle, trust update or reconcile read it). From then on every bundle and trust update is rejected and reconcile is suspended (nothing Tetragon has loaded is changed) until operator re-enrollment. | Treat the host as compromised. |
