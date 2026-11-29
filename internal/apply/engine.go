@@ -111,6 +111,10 @@ type Engine struct {
 	cfg          Config
 
 	mu sync.Mutex // Part D7: single-flight
+	// adopted is the set of directory-loaded copies already adopted (and
+	// audited) by this engine, under mu; classifyNow audits each adoption
+	// once, not every cycle (J2).
+	adopted map[string]bool
 }
 
 // NewEngine constructs an Engine. None of client, parser, lkg,

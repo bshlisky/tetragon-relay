@@ -86,6 +86,19 @@ func TestReconcile_AdoptsDirectoryLoadedCopy_ThenRemovable(t *testing.T) {
 	if !adoptedAudit {
 		t.Fatal("no policy_adopted audit record")
 	}
+	// Audited once, not every cycle (e3 run 46259094705 showed one per cycle).
+	if _, err := e.Reconcile(context.Background(), true); err != nil {
+		t.Fatalf("second Reconcile: %v", err)
+	}
+	n := 0
+	for _, ev := range auditor.Events {
+		if ev.Step == "policy_adopted" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("policy_adopted audited %d times over two cycles, want 1", n)
+	}
 
 	// A later bundle without p1.
 	if _, err := e.Apply(context.Background(), acceptedBundle("enforce", verify.Policy{Name: "p2", Version: 1, YAML: "unused"})); err != nil {

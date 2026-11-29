@@ -173,7 +173,7 @@ func (e *Engine) listAll(ctx context.Context) ([]tetra.TracingPolicyStatus, erro
 }
 
 // classifyNow lists Tetragon and classifies against the current LKG set,
-// auditing each adoption.
+// auditing each adoption once (callers hold e.mu).
 func (e *Engine) classifyNow(ctx context.Context) (classification, error) {
 	statuses, err := e.listAll(ctx)
 	if err != nil {
@@ -184,9 +184,14 @@ func (e *Engine) classifyNow(ctx context.Context) (classification, error) {
 	if err != nil {
 		return classification{}, err
 	}
+	now := make(map[string]bool, len(c.adopted))
 	for _, name := range c.adopted {
-		e.audit("policy_adopted", "directory-loaded copy (domain "+TetragonStaticDomain+") matches LKG and its persisted file; relay-managed from now on", nil, name)
+		now[name] = true
+		if !e.adopted[name] {
+			e.audit("policy_adopted", "directory-loaded copy (domain "+TetragonStaticDomain+") matches LKG and its persisted file; relay-managed from now on", nil, name)
+		}
 	}
+	e.adopted = now
 	return c, nil
 }
 

@@ -713,14 +713,15 @@ scenario_s7() {
 # S14 (step 8a C3; step-08a-decisions.md J1, J2): a Tetragon crash with
 # the shipped Upholds= drop-in on Tetragon's unit, and relayd adopting the
 # directory-loaded copy of its policy instead of loading it twice.
-# 1. An enforce bundle (epoch 20) with S14's own canary policy: APPLIED,
+# 1. A monitor bundle (epoch 20), then an enforce bundle (epoch 21; G5
+#    needs the monitor history) with S14's own canary policy: both APPLIED,
 #    the canary is killed, the policy is relay-managed and persisted.
 # 2. kill -9 Tetragon. Its unit restarts it (RestartSec=1); BindsTo=
 #    stops relayd and Upholds= starts it again, with no operator. Every
 #    step is timed. relayd settles, then adopts the directory copy:
 #    exactly one copy (domain static), no drift, the canary killed again.
 #    The canary run while Tetragon is down is recorded (F7/Q4, ADR 0046).
-# 3. A later bundle (epoch 21) without the policy: APPLIED, and the
+# 3. A later bundle (epoch 22) without the policy: APPLIED, and the
 #    adopted copy is unloaded and its persisted file removed.
 # Runs before S4 (revocation is terminal). The drop-in is removed before
 # relayd is stopped: with it, a stop is undone at once (ADR 0045).
@@ -738,7 +739,7 @@ now_ms() { date +%s%3N; }
 # journal_ms STEP T0_MS: ms from T0 to relayd's first STEP record after it.
 journal_ms() {
 	local ts
-	ts=$(sudo journalctl -u "${UNIT}" --since "@$(($2 / 1000))" -o short-unix --no-pager | grep "\"step\":\"$1\"" | head -1 | awk '{print $1}')
+	ts=$(sudo journalctl -u "${UNIT}" --since "@$(($2 / 1000))" -o short-unix --no-pager | grep "\"step\":\"$1\"" | awk -v t0="$2" '$1 * 1000 >= t0 { print $1; exit }')
 	[ -n "${ts}" ] && awk -v a="${ts}" -v b="$2" 'BEGIN { printf "%d", a * 1000 - b }' || echo never
 }
 scenario_s14() {
@@ -748,11 +749,13 @@ scenario_s14() {
 	sudo install -o root -g root -m 0755 /usr/bin/bash "${S14_CANARY}"
 	canary_policy e3-s14-canary "${S14_CANARY}" >"${BUNDLE_DIR}/e3-s14-canary.yaml"
 	canary_policy e3-s14-after /usr/local/bin/e3-s14-not-a-binary >"${BUNDLE_DIR}/e3-s14-after.yaml"
-	sign_bundle "${BUNDLE_DIR}/s14-enforce.json" "${E3_KEYS}/v3/targets.key" 20 enforce "e3-s14-canary=${BUNDLE_DIR}/e3-s14-canary.yaml" || ok=false
-	sign_bundle "${BUNDLE_DIR}/s14-drop.json" "${E3_KEYS}/v3/targets.key" 21 monitor "e3-s14-after=${BUNDLE_DIR}/e3-s14-after.yaml" || ok=false
+	sign_bundle "${BUNDLE_DIR}/s14-monitor.json" "${E3_KEYS}/v3/targets.key" 20 monitor "e3-s14-canary=${BUNDLE_DIR}/e3-s14-canary.yaml" || ok=false
+	sign_bundle "${BUNDLE_DIR}/s14-enforce.json" "${E3_KEYS}/v3/targets.key" 21 enforce "e3-s14-canary=${BUNDLE_DIR}/e3-s14-canary.yaml" || ok=false
+	sign_bundle "${BUNDLE_DIR}/s14-drop.json" "${E3_KEYS}/v3/targets.key" 22 monitor "e3-s14-after=${BUNDLE_DIR}/e3-s14-after.yaml" || ok=false
 
-	log "S14.1: enforce bundle with the S14 canary policy"
-	start_controller s14a --mode bundles --overall-timeout 360s --apply-timeout 240s \
+	log "S14.1: monitor, then enforce bundle with the S14 canary policy"
+	start_controller s14a --mode bundles --overall-timeout 600s --apply-timeout 240s \
+		--bundle "${BUNDLE_DIR}/s14-monitor.json" --expect APPLIED \
 		--bundle "${BUNDLE_DIR}/s14-enforce.json" --expect APPLIED
 	start_unit || ok=false
 	wait "${ctrl_pid}" || ok=false
