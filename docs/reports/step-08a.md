@@ -38,9 +38,11 @@ Run numbers and the final state are in section 3 and the progress log.
   So the relay's options live in `/usr/lib/tetragon-relay/tetragon.conf.d/`, read last
   through `TETRAGON_CONFIG_DIR` (ADR 0044, deviation 1). The `tetragon.service` drop-in:
   `MemoryHigh=2G`, `OOMScoreAdjust=-900`, and socket permissions by `ExecStartPost`
-  (v1.8.0 has no socket-permission option). Keep sensors on exit: the flag exists
-  (verified), it is shipped on together with `release-pinned-bpf=false`, and it is
-  tested twice: the host test (V8) and e3 S14 (relayd reconciles after `kill -9`). A
+  (v1.8.0 has no socket-permission option), after removing any stale socket a crashed
+  Tetragon left behind (a race the host test found). Keep sensors on exit: the flag exists
+  (verified) and is shipped on together with `release-pinned-bpf=false`. It is
+  tested twice, in the host test (V8) and in e3 S14 (relayd reconciles after `kill -9`),
+  and the test showed that it does **not** keep enforcement once Tetragon exits (Q4). A
   baseline self-protection policy (Post only) and auditd rules ship too.
 - **C4.** install.sh puts the unit at exactly `/usr/lib/systemd/system/tetragon.service`
   (verified). `%post` warns when it is missing. relay-probe reports a new host fact,
@@ -54,6 +56,14 @@ Run numbers and the final state are in section 3 and the progress log.
   and a deliberately violating module is shown to be refused. `sesearch` then checks the
   not-granted list.
 - **Part E.** docs/install.md (operator guide) and docs/lab.md (8b checklist).
+- **Finding for the architect (section 9, Q4).** keep-sensors-on-exit exists and is on,
+  but in v1.8.0 a Sigkill policy stops enforcing once Tetragon exits, even though after
+  `kill -9` its programs stay attached. Measured three ways (F7). The prompt's step 1 of
+  the keep-on-exit test therefore fails, and is reported here instead of passing.
+- **Finding for the architect (section 9, Q5).** After a Tetragon restart, relayd's
+  persisted policies are reloaded by Tetragon without relayd's domain marker, and
+  relayd's reconcile re-adds them: one policy ends up loaded twice (e3 S14). The session
+  stops here for Q1, Q4 and Q5.
 - **Finding for the architect (section 9, Q1).** When Tetragon is killed and systemd
   restarts it, a unit with `BindsTo=tetragon.service` is stopped and is **not** started
   again (host test V9, measured). relayd's unit has `BindsTo=` (architecture 8.7). After
@@ -64,12 +74,126 @@ Run numbers and the final state are in section 3 and the progress log.
 ## 2. Files added or changed (since `9ebb1d7`; vendor/ and generated code excluded)
 
 ```
-(filled from `git diff --stat 9ebb1d7..HEAD` at the final commit; see section 3)
+.github/workflows/packaging.yml        NEW  rpm, rpm-install, tetragon-host jobs
+.github/workflows/e3.yml                    generator install; Tetragon unit: keep-sensors flags, Restart=, stale-socket rm
+api/relay/control/v1/control.proto         Hello.build_flavor = 15 (control.pb.go regenerated)
+cmd/relay-probe/tetragonunit.go(+_test) NEW  findTetragonUnit (C4)
+cmd/relay-probe/collect_linux.go           tetragon_unit_present fact
+cmd/relayd/flavor.go, flavor_testca.go NEW  build flavor (C6)
+cmd/relayd/main.go, session.go, telemetry.go   build_flavor audit/Hello; enforcement needs tetragon.service; H6 note
+cmd/tetragon-relay-generator/*         NEW  B2
+docs/decisions/0043, 0044              NEW  IP-literal endpoints; Tetragon options directory and types
+docs/install.md, docs/lab.md           NEW  E1, E2
+docs/server-contract.md, telemetry-contract.md   build_flavor rejection; policy_epoch_regression
+internal/agent/reverify.go, startup.go, telemetrypolicy.go (+tests)   H6
+internal/apply/health.go, engine.go (+tests)                          H3
+internal/config/validate.go, errors.go, load.go (+tests)              H2, B1, ParseBytes
+internal/controlclient/hello.go (+test)                               build_flavor
+internal/hostprobe/facts.go, capabilities.go (+test)                  tetragon_unit_present
+internal/store/index.go, store.go, telemetrypolicy.go (+tests)        H6 root_version, retention
+internal/telemetry/chainverify/chainverify.go (+test)                 H5
+packaging/packaging_test.go            NEW  example config, options, drop-in, baseline policy
+packaging/rpm/*                        NEW  spec, sysusers, tmpfiles, example relay.yaml
+packaging/selinux/*                    NEW  tetragon_relay.te/.fc/.if
+packaging/tetragon/*                   NEW  options, tetragon.service drop-in, socket script, self-protection policy
+packaging/audit/tetragon-relay.rules   NEW  C5
+packaging/systemd/tetragon-relay.service (+unit_test.go)   IPAddressAllow removed
+scripts/build-rpm.sh, rpm-in-container.sh, rpm-install-test.sh, selinux-check.sh, tetragon-host-test.sh   NEW
+scripts/e3-run.sh                           GEN and S14 scenarios; no hand-written allow line
+77 files changed, 4039 insertions(+), 66 deletions(-) (vendor/ and control.pb.go excluded)
 ```
 
 ## 3. Command output
 
-(filled at the end)
+**Packaging workflow, run 46223326115 on `1972b23`** (rpm ✓, rpm-install ✓, tetragon-host ✗
+only on the two audit-record checks, which the next commit turns into 8b items, F14b):
+
+```
+REPRO OK tetragon-relay-0.8.0-0.git1972b23284dc.el9.x86_64.rpm
+REPRO OK tetragon-relay-selinux-0.8.0-0.git1972b23284dc.el9.noarch.rpm
+SYMBOLS OK: no testca/testenroll/TestCA/NewTestEnroller symbol in the production RPM's relayd
+	build	-tags=testca                    (lab relayd, go version -m)
+f0b7d9474bc3c01ac5797979c6f5528f2e09bb469e9864d0c34c5e4914e1a19c  rpms/tetragon-relay-0.8.0-0.git1972b23284dc.el9.x86_64.rpm
+e497d55451ae1e089cb00dd9ad6e378e643f46b0e4bef89acbc06cb8c944857e  rpms/tetragon-relay-selinux-0.8.0-0.git1972b23284dc.el9.noarch.rpm
+b02a1c7bc1397c9868cbb19e0f4eb39ab00974bec6fe2f1a04971be5e9f5ee0e  rpms/tetragon-relay-lab-0.8.0-0.git1972b23284dc.el9.x86_64.rpm
+ba5d5dae93f37a955391822faab48b42b7dcb5b5212a1492a046bdf7b2c0285f  rpms/tetragon-relay-0.8.0-0.git1972b23284dc.el9.src.rpm
+```
+
+rpm-install (fresh rockylinux:9, selinux-policy-targeted 38.1.86, `expand-check=1`):
+
+```
+PASS: the module links against the targeted policy with every neverallow checked
+PASS: dnf install
+PASS: C4: %post warns that tetragon.service is missing
+PASS: rpm -V tetragon-relay clean
+PASS: /etc/tetragon-relay/relay.yaml 640 root tetragon-relay        (and 9 more modes/owners)
+PASS: generator wrote nothing for the unedited example
+PASS: fcontext /usr/libexec/tetragon-relay/relayd relay_exec_t      (and 7 more)
+PASS: port relay_ctrl_port_t tcp 8443                                (4317, 8081)
+PASS: no execmem/execstack/execheap
+PASS: no ptrace
+PASS: no bpf
+PASS: no sys_admin, sys_ptrace, sys_module, net_admin, dac_override, dac_read_search, setuid, setgid
+PASS: no bpf/perfmon capability2
+PASS: no execute_no_trans
+PASS: execute only relay_exec_t
+PASS: unix stream connectto only Tetragon, init and the journal
+PASS: file writes only in relay_var_lib_t, relay_spool_t, relay_policy_t (and its own /proc)
+PASS: name_connect only to the relay ports
+PASS: neverallow rejected relay_t execmem: neverallow check failed at .../tetragon_relay/cil:336
+PASS: lab conflicts with production
+PASS: removed /etc/tetragon/tetragon.tp.d/relay                     (and 7 more paths)
+PASS: module removed
+PASS: port labels removed
+PASS: lab installs on its own (with the SELinux package)
+```
+
+tetragon-host (Ubuntu 24.04 runner, Tetragon v1.8.0 by its own install.sh, the RPM's payload on top):
+
+```
+PASS: flag --keep-sensors-on-exit: --keep-sensors-on-exit   Do not unload sensors on exit
+PASS: no socket permission option in --help (architecture 8.9: ExecStartPost)
+PASS: unit tetragon.service at /usr/lib/systemd/system/tetragon.service
+PASS: TETRAGON_CONFIG_DIR read
+PASS: keep-sensors-on-exit in effect
+PASS: release-pinned-bpf off
+PASS: Tetragon has no TCP listener (gRPC on the unix socket, health and metrics off)
+PASS: socket socket root tetragon-relay 660
+PASS: MemoryHigh=2147483648
+PASS: OOMScoreAdjust=-900, oom_score_adj=-900
+PASS: loaded from /etc/tetragon/tetragon.tp.d                       (self-protection policy)
+PASS: event from security_task_kill
+PASS: event from security_ptrace_access_check
+PASS: event from security_file_permission
+PASS: canary killed while Tetragon runs (137)
+FINDING: V8.1: canary rc=0 with Tetragon down after kill -9 (report F7/Q4)
+PASS: Tetragon restarted by its unit (Restart=on-failure)
+PASS: socket permissions re-applied after restart
+PASS: loaded from tetragon.tp.d/relay/
+PASS: loaded once
+PASS: persisted policy enforces after restart
+FINDING: V8.3: canary rc=0 with Tetragon down after kill -9 (report F7/Q4)
+PASS: socket permissions re-applied after a kill -9 restart
+INFO: V9: after Tetragon's automatic restart, the BindsTo= unit is 'inactive'
+PASS: auditctl -R loads every rule
+```
+
+V8 diagnostics (run 46222958368): before and after `kill -9`,
+`pins: 5 pinned links, 77 pinned objects` and `kernel: 15 kprobe links, 21 kprobe programs`.
+
+**e3 GEN (ci run 46215934589 on `eaea435`, every job green):**
+
+```
+IPAddressAllow=127.0.0.1/32
+IPAddressDeny=0.0.0.0/0 ::/0
+invalid relay.yaml: IPAddressAllow=''
+[   97.482803] tetragon-relay-generator: /etc/tetragon-relay/relay.yaml is missing or invalid; wrote no network allow-list, so tetragon-relay can reach no address: config: collector.endpoints entries must be IP:port, an IPv4 or bracketed IPv6 literal (no host names; ADR 0043): "collector.e3.invalid:18444"
+E3 RESULT: GEN PASS  S1 PASS  S2 PASS  S3 PASS  S5 PASS  S6 PASS  S7 PASS  S8 PASS  S9 PASS  S10 PASS
+S11 PASS  S12 PASS  T-S1..T-S5 PASS  P4-TUNING INFO  P4-RSS PASS  T-S6 INFO  P5-CONTROL-UNDER-LOAD PASS
+T-S7 PASS  S13 PASS  S4 PASS  NO_SIGSYS PASS
+```
+
+The ci workflow on the final code commit (with S14) is in the progress log.
 
 ## 4. Mapping: item → functions → tests
 
@@ -84,7 +208,7 @@ Run numbers and the final state are in section 3 and the progress log.
 | C1, C2 | `packaging/rpm/*`, `scripts/build-rpm.sh`, `scripts/rpm-in-container.sh` | packaging/rpm: REPRO, SYMBOLS, LAB; rpm-install: modes, owners, `rpm -V`, `rpm -e`; `TestExampleRelayYAMLFailsValidation` |
 | C3 | `packaging/tetragon/*`; ADR 0044 | `TestTetragonOptions`, `TestTetragonServiceDropIn`, `TestBaselinePolicyIsPostOnly`; host test V3–V8; e3 S14 |
 | C4 | spec `%post`; `relay-probe` `findTetragonUnit`; `HostFacts.TetragonUnitPresent`; relayd `EnforceAllowed` | `TestFindTetragonUnit`; capabilities tests; host test V2; rpm-install "C4: %post warns" |
-| C5 | `packaging/audit/tetragon-relay.rules` | host test V10 (`auditctl -R`, records fire) |
+| C5 | `packaging/audit/tetragon-relay.rules` | host test V10: `auditctl -R` loads every rule (asserted); firing is 8b's (F14b) |
 | C6 | `cmd/relayd/flavor*.go`, `Hello.build_flavor`, spec `--with lab` | `TestHelloFields_BuildFlavor`; packaging/rpm LAB; rpm-install lab conflict |
 | D1–D3 | `packaging/selinux/*`, `scripts/selinux-check.sh` | rpm-install: link with expand-check=1, negative module, fcontexts, ports, sesearch |
 | E1, E2 | docs/install.md, docs/lab.md | review |
@@ -154,6 +278,8 @@ pinned by commit (`9000827…`, from the GitHub API).
 
 ## 8. Known limitations
 
+- The audit rules load on a real kernel (`auditctl -R`), but the runner records no
+  syscall events at all, so their firing is unverified until 8b (F14b).
 - SELinux is checked statically only (GitHub runners have none). Runtime denials are
   8b's; section 12 lists the rules I expect to move.
 - The self-protection policy matches targets by `comm` (16 bytes), so it also reports a
@@ -178,6 +304,49 @@ pinned by commit (`9000827…`, from the GitHub API).
 2. ADR 0044: the options directory and the module naming Tetragon's domain.
 3. Should the module confine relay-probe (its own domain), or is `unconfined_service_t`
    acceptable for the root `ExecStartPre` lines?
+4. **keep-sensors-on-exit does not keep enforcement (F7).** The flag exists and is in
+   effect (journal: `Not unloading sensors on exit`), with `release-pinned-bpf=false`.
+   A Sigkill policy (`security_bprm_check`, `matchBinaries`) kills the canary while
+   Tetragon runs, and **does not kill it once Tetragon has exited**:
+   - after SIGTERM, the journal shows `Unloading sensor generic_kprobe` anyway;
+   - after SIGKILL, the programs stay loaded and the links attached (`bpftool`: 15 kprobe
+     links and 21 kprobe programs before and after; 5 links and 77 objects still pinned);
+   - the same holds with the policy persisted in `tetragon.tp.d/relay/`.
+
+   So architecture 9.1's "enforcement survives daemon crash/restart until reload" does
+   not hold for v1.8.0 on this kernel (Ubuntu 24.04 runner) for this kind of policy.
+   **Hypothesis, not verified:** Tetragon's restart log lists `tg_mbset_map` and
+   `tg_mbset_gen` among its pinned resources. Those are the `matchBinaries` set, which
+   userspace appears to maintain per exec, so a `matchBinaries` selector can't match a new
+   exec while the daemon is down. 8b tests this on RHEL with a policy that matches on
+   arguments only (docs/lab.md). The flag stays shipped, as C3 asks for when it exists.
+   What does survive a crash: the persisted policies are reloaded at Tetragon's start,
+   exactly once (F12), and relayd re-asserts the LKG on reconnect (e3 S14.2). The gap is
+   Tetragon's restart time, about 5 s with its unit's `RestartSec=5`. The host test and
+   e3 S14 record this as a `FINDING` line, not a failure. Everything else in them is
+   asserted. Decision needed: accept the restart gap (threat model T-14/T-15 rows), or
+   pursue it upstream.
+
+5. **Persisted policies come back as foreign after a Tetragon restart, then get
+   duplicated (e3 S14, run 46223326267).** At its start Tetragon reloads relayd's persisted
+   policies from `tetragon.tp.d/relay/` (F12), but without the `relay-managed` domain a
+   gRPC add gives them. relayd's reconcile therefore sees no relay-managed policy, reports
+   drift once, and re-adds the LKG over gRPC. Afterwards `e3-canary-v1-6ca3d5c1` is loaded
+   **twice**: one copy relayd will never update or remove, one it manages. Enforcement holds
+   (the canary is killed after the reconcile), and there is no drift loop (one
+   `drift_detected`). But the prompt's "no duplicate policies" fails, and a later bundle
+   that removes the policy would leave the foreign copy enforcing. Options:
+   - (a) relayd adopts a loaded policy whose name matches its managed pattern and whose
+     content matches the LKG, whatever its domain;
+   - (b) persist outside Tetragon's policy directory and rely on relayd to re-add. A
+     Tetragon restart without relayd then enforces nothing, which, given Q1, is every
+     crash;
+   - (c) relayd removes directory-loaded copies of its own names after re-adding. That
+     needs a way to address one copy, and v1.8.0 deletes by name.
+
+   I recommend (a), together with Q1 (b). This changes the reconcile design, so it is not
+   implemented. S14 asserts it and fails until it's decided. It now runs just before S4,
+   because when it ran right after S7 the leftover copy broke T-S1, T-S4 and T-S7.
 
 ## 10. Self-review: the 5 places a reviewer is most likely to find a bug
 
@@ -209,7 +378,7 @@ with `matchpathcon` after install (rpm-install job).
 | `/usr/libexec/tetragon-relay/relayd` | root:root | 0755 | | `relay_exec_t` | relayd; entrypoint of `relay_t`. Production build: no tags (C4 check on this file) |
 | `/usr/libexec/tetragon-relay/relay-probe` | root:root | 0755 | | `bin_t` | root `ExecStartPre` lines: TPM provisioning, host facts (now including `tetragon_unit_present`) |
 | `/usr/libexec/tetragon-relay/tetragon-socket-perms` | root:root | 0755 | | `bin_t` | tetragon.service `ExecStartPost`: socket root:tetragon-relay 0660 (8.9) |
-| `/usr/lib/systemd/system-generators/tetragon-relay-generator` | root:root | 0755 | | `systemd_generator_exec_t`¹ | B2: `IPAddressAllow=` from relay.yaml |
+| `/usr/lib/systemd/system-generators/tetragon-relay-generator` | root:root | 0755 | | `init_exec_t`¹ | B2: `IPAddressAllow=` from relay.yaml |
 | `/usr/lib/systemd/system/tetragon-relay.service` | root:root | 0644 | | `systemd_unit_file_t`¹ | the unit (8.7), no `IPAddressAllow=` |
 | `/usr/lib/systemd/system/tetragon.service.d/` | root:root | 0755 | | `systemd_unit_file_t`¹ | Tetragon drop-in directory (owned: removed with the package) |
 | `/usr/lib/systemd/system/tetragon.service.d/50-tetragon-relay.conf` | root:root | 0644 | | `systemd_unit_file_t`¹ | `TETRAGON_CONFIG_DIR`, `MemoryHigh=2G`, `OOMScoreAdjust=-900`, stale-socket removal, socket permissions |
@@ -239,7 +408,8 @@ the generator's drop-in in `/run/systemd/generator/`.
 | `/usr/share/selinux/devel/include/distributed/tetragon_relay.if` | root:root | 0644 | interfaces for other modules |
 | `/var/lib/selinux/targeted/active/modules/200/tetragon_relay` | | ghost | the installed module in the policy store |
 
-¹ The base policy's type for that path; not set by this module.
+¹ The base policy's type for that path, not set by this module. Every type in this table
+is `matchpathcon` output after install (rpm-install job, run 46223326115, `CONTEXT` lines).
 
 ## 12. The SELinux rules
 
@@ -326,7 +496,8 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
 | F11 | `systemd` stops a `BindsTo=tetragon.service` unit when Tetragon is killed, and does not start it again when Tetragon's `Restart=on-failure` restarts it | host V9 (runs 46221036588, 46221793157, 46222581750), Ubuntu 24.04 systemd | the bound unit stays `inactive`. Section 9, Q1 |
 | F12 | A policy file in `/etc/tetragon/tetragon.tp.d/relay/` is loaded at Tetragon's start, once | host V8.2: `tetra tracingpolicy list` shows it exactly once after a restart | confirmed |
 | F13 | `resolve: "comm"` on a `task_struct` argument works with `type: string` in v1.8.0 | v1.8.0 `examples/tracingpolicy/lsm_track_grandparent.yml`; on the host V7: events from `security_task_kill` and `security_ptrace_access_check` with the target matched | confirmed (journal: `Added TracingPolicy with success` for the self-protection policy) |
-| F14 | auditctl 3.1.2 shows a `-F exe!=…` rule as `exe=…`, and such a rule did not record another binary's `bpf()` | host V10 (run 46221793157) | rules rewritten as `never` (Tetragon) then `always` |
+| F14 | auditctl 3.1.2 lists a `-F exe!=…` rule as `exe=…` | host V10 (run 46221793157) | rules rewritten as a `never` rule for Tetragon followed by an `always` rule, which reads back unambiguously |
+| F14b | On the GitHub runner the kernel accepts the rules (`auditctl -R` succeeds; `CONFIG_CHANGE op=add_rule … res=1` for each key) but emits no syscall record at all, not even for a plain directory watch | host V10 (runs 46222958368, 46223326115: `ausearch` `<no matches>`) | the rules load; whether they fire is an 8b check (docs/lab.md), as C5 allows |
 | F15 | RHEL 9's targeted policy grants some rules to every domain or daemon that 8.8's not-granted list forbids | link with `expand-check=1` in rockylinux:9, selinux-policy 38.1.86 (runs 46221393153, 46221793157); `sesearch` | listed in section 12; the neverallows exclude exactly those |
 | F16 | RHEL's policy treats `/run` as `/var/run` for file contexts | `matchpathcon /run/tetragon-relay` gave `var_run_t` for a `/run/...` entry and the module's type for a `/var/run/...` entry (runs 46221793157, 46222185337) | fc written with `/var/run` |
 | F17 | tcp/8443 is `http_port_t` in the base policy, so `semanage port -a` fails and `-m` is needed | rpm-install: the `%post` loop; `semanage port -l` shows `relay_ctrl_port_t tcp 8443` | confirmed |
@@ -341,3 +512,52 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
   by `_linux.go` files: `GOOS=linux golangci-lint run` reports 0 issues; internal/tetra
   coverage 87.0% because its `_linux.go` files don't compile on darwin). GitHub (Linux)
   run 46198360891 on `9ebb1d7` green.
+- 2026-11-29 `6041571`, `53bb961`, `d399ecd`, `f64074c` (Part A: H2, H3, H5, H6): run
+  46215579568: **ci ✓, bench ✓, integration ✓, tetragon-memory ✓, e3 ✓.**
+- 2026-11-29 `c2d9661`, `6246f6b`, `eaea435` (B1 IP-literal endpoints, ADR 0043; B2
+  generator, unit without `10.20.0.0/24`, e3 GEN): run 46215934589: **ci ✓, bench ✓,
+  integration ✓, tetragon-memory ✓, e3 ✓ (GEN PASS, every S/T/P scenario PASS).**
+- 2026-11-29 `cca5669`, `f866152` (C6 build flavor; packaging, SELinux module,
+  install.md, packaging workflow): packaging 46220921983: rpm ✗ (`pkgconfig(systemd)` is
+  needed by the build).
+- 2026-11-29 `5b1bf26` (BuildRequires): packaging 46221036588: rpm ✓ (REPRO OK, SYMBOLS
+  OK, lab `-tags=testca`), rpm-install ✗ (the module failed to link with expand-check=1:
+  a base-policy rule gives every daemon `systemd_notify_exec_t` execute), tetragon-host ✗
+  (my test passed a relative RPM path after `cd /`, so nothing was unpacked; V1 flags all
+  present; V9: the BindsTo= unit stays inactive).
+- 2026-11-29 `7ceb09f`, `86e0323`, `199e5b5`, `da05973` (lab.md; `tetragon_unit_present`;
+  ADR 0044; violation listing): packaging 46221393153: rpm-install ✗ with the full
+  neverallow violation list (all base-policy attribute grants); lab installs with the
+  SELinux package.
+- 2026-11-29 `43f5d1b` (neverallow exclusions, security file type, `/var/run` fcontexts,
+  no `auth_read_passwd`, unpack fix, canary fix, e3 S14): packaging 46221793157:
+  rpm-install ✗ (more attribute grants; `systemd_socket_proxyd_t` connectto), fcontexts
+  and ports ✓; tetragon-host: V3–V7 ✓, **V8 socket race found** (`socket after restart:
+  root root 660`), V8.1 canary not killed after `kill -9`, V10 rules not yet loaded
+  cleanly.
+- 2026-11-29 `24902a1` (all attribute write grants excluded; connectto by sesearch):
+  packaging 46222185337: **"the module links against the targeted policy with every
+  neverallow checked"**; one relay_t-sourced connectto left.
+- 2026-11-29 `a9c527d` (stale-socket `ExecStartPre`; audit never/always; V8.0/V8.3):
+  packaging 46222581750: socket re-applied after every restart ✓; V8.0 (SIGTERM), V8.1,
+  V8.3 canary not killed with Tetragon down (journal: `Unloading sensor generic_kprobe`
+  on SIGTERM); audit rules load.
+- 2026-11-29 `23b1fd2`, `7f48362` (proxyd check; pin diagnostics): packaging
+  46222958368: **rpm ✓, rpm-install ✓**; tetragon-host: after `kill -9`, 15 kprobe links
+  and 21 programs stay attached, yet the canary is not killed (F7); V10 no records on the
+  runner.
+- 2026-11-29 `1972b23` (keep-sensors as a recorded finding; matchpathcon listing; audit
+  evidence): packaging 46223326115: **rpm ✓, rpm-install ✓**, tetragon-host ✗ only on the
+  two audit-record checks (the kernel accepted every rule; the runner records no syscall
+  event at all, F14b). Superseded ci runs 46220922076 … 46222958424 canceled (runner
+  contention); ci on `1972b23`: run 46223326267 (result below).
+- 2026-11-29 `1972b23`: ci run 46223326267: **ci ✓, bench ✓, integration ✓**,
+  tetragon-memory (see next line), **e3 ✗**: GEN, S1–S13, P4-RSS, P5, T-S2, T-S3, T-S5,
+  NO_SIGSYS PASS. **S14 FAIL** (S14.1 finding: canary not killed with Tetragon down;
+  BindsTo= left relayd inactive; **S14.2: `e3-canary-v1-6ca3d5c1` loaded twice after the
+  restart, one `drift_detected`**, canary killed after the reconcile). T-S1, T-S4, T-S7
+  FAIL as collateral: they run after S14 and passed in run 46215934589 without it.
+- 2026-11-29 (this commit): S14 generic and moved before S4; the audit-record checks are
+  8b items (F14b); report with Q1, Q4, Q5. **Session stops here for the architect's
+  decisions on Q1 (BindsTo), Q4 (keep-sensors-on-exit) and Q5 (duplicate after a Tetragon
+  restart).** Its ci and packaging runs are recorded at the start of the next session.

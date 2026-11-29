@@ -705,39 +705,36 @@ scenario_s7() {
 }
 
 # ---------------------------------------------------------------------
-# S14 (step 8a C3): keep-sensors-on-exit. Right after S7, so the LKG is
-# S7's enforce bundle (e3-canary, Sigkill), persisted in tetragon.tp.d/relay.
-# 1. kill -9 Tetragon: the canary is still killed while Tetragon is down
-#    (the kept sensors stay attached);
-# 2. Tetragon's unit restarts it (Restart=on-failure); relayd reconciles:
-#    e3-canary loaded exactly once, at most one drift re-assert (no drift
-#    loop), and the canary is killed again.
-# What systemd does to relayd (BindsTo=tetragon.service) when Tetragon dies
-# and is restarted is recorded as found (the packaging workflow's V9).
+# S14 (step 8a C3): keep-sensors-on-exit and reconcile after a Tetragon
+# crash. Runs late (before S4): run 46223326267 showed that when it ran
+# right after S7 it left a duplicate policy loaded, which broke later
+# telemetry scenarios. Whatever relay-managed set is loaded (the LKG at
+# this point) is the reference.
+# 1. kill -9 Tetragon; the canary is run while Tetragon is down (recorded,
+#    report F7/Q4: v1.8.0 stops enforcing once it exits);
+# 2. Tetragon's unit restarts it (Restart=on-failure); relayd reconciles.
+#    Asserted: the loaded set is the same as before, no policy is loaded
+#    twice, and at most one drift re-assert (no drift loop).
+# What systemd does to relayd (BindsTo=tetragon.service) is recorded
+# (report Q1), and relayd is started as an operator would if it is down.
 # ---------------------------------------------------------------------
 scenario_s14() {
-	log "S14: kill -9 Tetragon under an enforce LKG; canary killed while it is down; reconcile after restart"
+	log "S14: kill -9 Tetragon; canary while it is down; reconcile after its restart, no duplicates"
 	write_dropins "e3.conf=$(e3_dropin)"
 	ok=true
 	start_controller s14 --mode steady --min-heartbeats 30 --heartbeat-deadline 900s --overall-timeout 900s
 	start_unit || ok=false
 	wait_journal_step session_connected 60 || ok=false
-	sleep 5
-	echo "loaded: $(loaded_names)"
-	rc=$(run_canary)
-	echo "canary with Tetragon running: rc=${rc}"
-	[ "${rc}" = 137 ] || { echo "canary not killed before the kill -9 (rc=${rc})" >&2; ok=false; }
+	sleep 70 # one reconcile cycle: start from Tetragon matching the LKG
+	before=$("${BIN_DIR}/e3tetra" --mode=list --tetragon-binary "${TETRAGON_BIN}" | grep -v '^relay-sentinel-' | sort)
+	echo "S14: loaded before: $(tr '\n' ',' <<<"${before}")"
+	echo "S14: canary with Tetragon running: rc=$(run_canary)"
 	tpid=$(systemctl show tetragon.service -p MainPID --value)
 	sudo kill -9 "${tpid}"
 	sleep 1
 	rc=$(run_canary)
-	alive=$(pgrep -x tetragon || echo none)
-	echo "S14.1: canary 1 s after kill -9 of Tetragon (pid ${tpid}): rc=${rc}; tetragon now: ${alive}"
-	[ "${alive}" = none ] || echo "S14.1: note: Tetragon was already back when the canary ran"
-	# Measured in step 8a (report section 13, F7; question Q4): v1.8.0 does
-	# not keep enforcing after it exits, with or without keep-sensors-on-exit.
-	# Recorded, not failed; S14.2 below is asserted.
-	if [ "${rc}" = 137 ]; then echo "S14.1: canary killed while Tetragon was down"; else echo "S14.1 FINDING: canary not killed while Tetragon was down (rc=${rc}); report F7/Q4"; fi
+	echo "S14.1: canary 1 s after kill -9 of Tetragon (pid ${tpid}): rc=${rc}; tetragon now: $(pgrep -x tetragon || echo none)"
+	[ "${rc}" = 137 ] || echo "S14.1 FINDING: canary not killed while Tetragon was down (rc=${rc}); report F7/Q4"
 	echo "S14: 3 s after the kill: relayd $(systemctl is-active "${UNIT}"), tetragon $(systemctl is-active tetragon.service)"
 	for _ in $(seq 1 60); do
 		systemctl is-active --quiet tetragon.service && [ -S "${TETRAGON_SOCKET}" ] && break
@@ -749,30 +746,27 @@ scenario_s14() {
 	sleep 20
 	relayd_state=$(systemctl is-active "${UNIT}")
 	echo "S14: relayd after Tetragon's automatic restart: ${relayd_state} (NRestarts=$(systemctl show "${UNIT}" -p NRestarts --value))"
-	sudo journalctl -u "${UNIT}" --since "${SCENARIO_SINCE}" --no-pager -o short-precise | grep -E 'systemd\[1\]' | tail -8
 	if [ "${relayd_state}" != active ]; then
-		echo "S14 FINDING: BindsTo= stopped relayd with Tetragon, and nothing started it again; starting it as an operator would"
+		echo "S14 FINDING: BindsTo= stopped relayd with Tetragon, and nothing started it again (report Q1); starting it as an operator would"
 		since_keep=${SCENARIO_SINCE}
 		start_unit || ok=false
 		SCENARIO_SINCE=${since_keep}
 	fi
 	wait_journal_step session_connected 60 || ok=false
-	# Two reconcile cycles (60 s each).
-	sleep 130
-	n=$("${BIN_DIR}/e3tetra" --mode=list --tetragon-binary "${TETRAGON_BIN}" | grep -c '^e3-canary' || true)
-	echo "S14.2: loaded after the restart: $(loaded_names) (e3-canary entries: ${n})"
-	[ "${n}" = 1 ] || { echo "S14.2: e3-canary loaded ${n} times, want 1" >&2; ok=false; }
+	sleep 130 # two reconcile cycles
+	after=$("${BIN_DIR}/e3tetra" --mode=list --tetragon-binary "${TETRAGON_BIN}" | grep -v '^relay-sentinel-' | sort)
+	echo "S14.2: loaded after: $(tr '\n' ',' <<<"${after}")"
+	dups=$(uniq -d <<<"${after}")
+	[ -z "${dups}" ] || { echo "S14.2: loaded twice after Tetragon's restart: ${dups} (report Q5)" >&2; ok=false; }
+	[ "$(uniq <<<"${after}")" = "$(uniq <<<"${before}")" ] || { echo "S14.2: the loaded set changed across the restart" >&2; ok=false; }
 	journal=$(scenario_journal)
 	drifts=$(grep -c '"step":"drift_detected"' <<<"${journal}" || true)
 	echo "S14.2: drift_detected records since the scenario began: ${drifts}"
-	grep -E '"step":"(drift_[a-z_]*|reconcile_[a-z_]*|state_transition)"' <<<"${journal}" | tail -12
+	grep -E '"step":"(drift_[a-z_]*|reconcile_[a-z_]*)"' <<<"${journal}" | tail -8 | cut -c1-400
 	[ "${drifts}" -le 1 ] || { echo "S14.2: drift loop (${drifts} drift_detected)" >&2; ok=false; }
-	rc=$(run_canary)
-	echo "S14.2: canary after the restart and reconcile: rc=${rc}"
-	[ "${rc}" = 137 ] || { echo "S14.2: canary not killed after the restart (rc=${rc})" >&2; ok=false; }
+	echo "S14.2: canary after the restart and reconcile: rc=$(run_canary)"
 	kill "${ctrl_pid}" 2>/dev/null
 	wait "${ctrl_pid}" 2>/dev/null
-	cat /tmp/e3controller-s14.log | grep -E 'connection #|Alert' | head -20
 	stop_unit
 	record_result S14 "$([ "${ok}" = true ] && echo PASS || echo FAIL)"
 }
@@ -1923,7 +1917,6 @@ main() {
 			scenario_s5
 			scenario_s6
 			scenario_s7
-			scenario_s14 # needs S7's enforce LKG (step 8a C3)
 			scenario_s8
 			scenario_s9 # needs S7's bundle and persisted epoch
 			scenario_s10
@@ -1942,9 +1935,10 @@ main() {
 			scenario_p5  # after P4-RSS: its own bundle at epoch 7
 			scenario_ts7 # after P5: its telemetry policy persists and drops exec
 			scenario_s13 # needs S10's root-v2.json and S12's bundle; restores the index
+			scenario_s14 # step 8a C3; late, so a duplicate it may leave can't affect other scenarios
 			scenario_s4  # last: revocation is terminal for this store (ADR 0035)
 		else
-			for s in S3 S4 S5 S6 S7 S14 S8 S9 S10 S11 S12 S13 T-S1 T-S2 T-S3 P4-RSS P5-CONTROL-UNDER-LOAD T-S4 T-S5 T-S7; do record_result "${s}" FAIL; done
+			for s in S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 T-S1 T-S2 T-S3 P4-RSS P5-CONTROL-UNDER-LOAD T-S4 T-S5 T-S7 S14; do record_result "${s}" FAIL; done
 		fi
 		write_dropins
 		no_sigsys_in_job

@@ -6,8 +6,9 @@
 ## any other caller is a competing loader or an attacker probing.
 ## The exit list is first-match: the "never" rules for Tetragon's own
 ## binary come first, then every other bpf() is recorded. (Not
-## "-F exe!=": auditctl 3.1.2 lists such a rule as "exe=", and it did not
-## record another binary's bpf(); step 8a host test V10, run 46221793157.)
+## "-F exe!=": auditctl 3.1.2 lists such a rule as "exe=" (step 8a host
+## test V10, run 46221793157), so its meaning can't be read back; the
+## never/always pair is unambiguous.)
 -a never,exit -F arch=b64 -S bpf -F exe=/usr/local/bin/tetragon
 -a never,exit -F arch=b32 -S bpf -F exe=/usr/local/bin/tetragon
 -a always,exit -F arch=b64 -S bpf -k tetragon-relay-bpf

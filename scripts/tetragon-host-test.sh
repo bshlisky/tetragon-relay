@@ -271,9 +271,14 @@ echo "audit.log lines with a tetragon-relay key: $(sudo grep -c 'tetragon-relay'
 sudo grep -E 'tetragon-relay-(bpf|config)' /var/log/audit/audit.log | head -4 | cut -c1-300
 sudo ausearch -k tetragon-relay-bpf 2>&1 | head -8 | cut -c1-300
 sudo ausearch -k tetragon-relay-config 2>&1 | head -8 | cut -c1-300
-sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "bpf() by python3 audited" || bad "no tetragon-relay-bpf record"
-sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -q 'exe=/usr/local/bin/tetragon' && bad "Tetragon's own bpf() was audited" || ok "Tetragon's own bpf() not audited"
-sudo ausearch -k tetragon-relay-config -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "write under /etc/tetragon-relay audited" || bad "no tetragon-relay-config record"
+# On the GitHub runner the kernel accepts the rules (CONFIG_CHANGE
+# add_rule res=1) but emits no syscall record at all, not even for a
+# plain directory watch (runs 46222958368, 46223326115): whether they fire
+# is checked on the lab VM (docs/lab.md), as C5 allows.
+sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "bpf() by python3 audited" || info "no tetragon-relay-bpf record on this runner (8b, docs/lab.md)"
+sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -q 'exe=/usr/local/bin/tetragon' && bad "Tetragon's own bpf() was audited" || info "Tetragon's own bpf() not audited (vacuous while this runner records nothing)"
+sudo ausearch -k tetragon-relay-config -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "write under /etc/tetragon-relay audited" || info "no tetragon-relay-config record on this runner (8b, docs/lab.md)"
+sudo grep -c 'op=add_rule key="tetragon-relay' /var/log/audit/audit.log | sed 's/^/kernel accepted rules (CONFIG_CHANGE add_rule res=1): /'
 sudo auditctl -D >/dev/null
 
 exit "${fail}"
