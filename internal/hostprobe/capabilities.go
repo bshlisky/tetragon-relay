@@ -79,6 +79,22 @@ func (c *Capabilities) TetragonEnvCollection() string {
 	}
 }
 
+// TetragonExposed reports the host fact (J4) and its detail, or
+// ExposedUnknown when the facts are missing or stale or the value is not
+// one of the three known ones.
+func (c *Capabilities) TetragonExposed() (string, string) {
+	f, ok := c.Facts()
+	if !ok {
+		return ExposedUnknown, "host facts missing or stale"
+	}
+	switch f.TetragonExposed {
+	case ExposedYes, ExposedNo:
+		return f.TetragonExposed, f.TetragonExposedDetail
+	default:
+		return ExposedUnknown, f.TetragonExposedDetail
+	}
+}
+
 // Facts returns the underlying HostFacts if this Capabilities is not fail
 // closed, and (nil, false) otherwise. Callers that need more than the
 // guard.HostCapabilities/UsrmergeOK surface (e.g. an operator-facing

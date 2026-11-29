@@ -854,6 +854,27 @@ func TestEnvCollectionConnected(t *testing.T) {
 	}
 }
 
+func TestExposedConnected(t *testing.T) {
+	o, err := NewOutbox(&FakeAuditor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerter, err := NewAlerter(o, &FakeAuditor{}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := 0
+	ExposedConnected(alerter, "no", "", func() { ran++ })()
+	ExposedConnected(alerter, "unknown", "no running process", nil)()
+	if ran != 1 || o.Len() != 0 {
+		t.Fatalf("ran=%d queued=%d, want the hook run and no alert", ran, o.Len())
+	}
+	ExposedConnected(alerter, "yes", "TCP listener 0.0.0.0:6789 is not on loopback", nil)()
+	if m := o.Peek(); o.Len() != 1 || m.GetAlert().GetKind() != controlv1.Alert_TETRAGON_EXPOSED || !strings.Contains(m.GetAlert().GetDetail(), "0.0.0.0:6789") {
+		t.Fatalf("queued %v, want one TETRAGON_EXPOSED alert with the detail", m)
+	}
+}
+
 func TestControlLoop_TelemetryPolicyGoesToJobSink(t *testing.T) {
 	cl, _, _, _ := newSessionTestFixtures(t)
 	sink := &recordingSink{}

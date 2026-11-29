@@ -167,6 +167,12 @@ const (
 	// if unset) for more than 60 s: the kernel is throttling and reclaiming
 	// it (step-07b-decisions-4.md G2).
 	Alert_TETRAGON_MEMORY Alert_Kind = 12
+	// High severity. The running Tetragon serves something on TCP beyond a
+	// loopback-only health or metrics server, a health or metrics address
+	// is not loopback, or its gRPC server-address is not a unix socket
+	// (relay-probe's tetragon_exposed host fact); once per connection.
+	// Enforcement is not refused (step-08a-decisions.md J4).
+	Alert_TETRAGON_EXPOSED Alert_Kind = 13
 )
 
 // Enum value maps for Alert_Kind.
@@ -185,6 +191,7 @@ var (
 		10: "TELEMETRY_LOSS",
 		11: "TELEMETRY_POLICY_EXPIRED",
 		12: "TETRAGON_MEMORY",
+		13: "TETRAGON_EXPOSED",
 	}
 	Alert_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED":         0,
@@ -200,6 +207,7 @@ var (
 		"TELEMETRY_LOSS":           10,
 		"TELEMETRY_POLICY_EXPIRED": 11,
 		"TETRAGON_MEMORY":          12,
+		"TETRAGON_EXPOSED":         13,
 	}
 )
 
@@ -1763,11 +1771,11 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +
 	"\aenabled\x18\x03 \x01(\bR\aenabled\x12)\n" +
-	"\x10canonical_sha256\x18\x04 \x01(\fR\x0fcanonicalSha256\"\x92\x03\n" +
+	"\x10canonical_sha256\x18\x04 \x01(\fR\x0fcanonicalSha256\"\xa8\x03\n" +
 	"\x05Alert\x120\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1c.relay.control.v1.Alert.KindR\x04kind\x12\x16\n" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail\x12\x1b\n" +
-	"\tunix_time\x18\x03 \x01(\x03R\bunixTime\"\xa1\x02\n" +
+	"\tunix_time\x18\x03 \x01(\x03R\bunixTime\"\xb7\x02\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05DRIFT\x10\x01\x12\x16\n" +
@@ -1783,7 +1791,8 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x0eTELEMETRY_LOSS\x10\n" +
 	"\x12\x1c\n" +
 	"\x18TELEMETRY_POLICY_EXPIRED\x10\v\x12\x13\n" +
-	"\x0fTETRAGON_MEMORY\x10\f\"^\n" +
+	"\x0fTETRAGON_MEMORY\x10\f\x12\x14\n" +
+	"\x10TETRAGON_EXPOSED\x10\r\"^\n" +
 	"\bHelloAck\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12<\n" +
 	"\x1aheartbeat_interval_seconds\x18\x02 \x01(\rR\x18heartbeatIntervalSeconds\"*\n" +

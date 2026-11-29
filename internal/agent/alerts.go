@@ -71,3 +71,20 @@ func EnvCollectionConnected(alerter *Alerter, envCollection string, next func())
 		}
 	}
 }
+
+// ExposedConnected returns an OnConnected hook that raises Alert
+// TETRAGON_EXPOSED (high severity) once per connection when the host fact
+// says the running Tetragon is reachable over TCP beyond a loopback-only
+// health or metrics server (step-08a-decisions.md J4). Enforcement is not
+// refused: refusing would lower protection, not raise it. next, if
+// non-nil, runs first.
+func ExposedConnected(alerter *Alerter, exposed, detail string, next func()) func() {
+	return func() {
+		if next != nil {
+			next()
+		}
+		if exposed == "yes" {
+			alerter.Raise(controlv1.Alert_TETRAGON_EXPOSED, "the running Tetragon is reachable over TCP beyond the relay's configuration (a flag, TETRAGON_* variable or site file overrides it): "+detail)
+		}
+	}
+}

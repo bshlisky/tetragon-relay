@@ -191,6 +191,12 @@ message Alert {
     // if unset) for more than 60 s: the kernel is throttling and reclaiming
     // it (step-07b-decisions-4.md G2).
     TETRAGON_MEMORY = 12;
+    // High severity. The running Tetragon serves something on TCP beyond a
+    // loopback-only health or metrics server, a health or metrics address
+    // is not loopback, or its gRPC server-address is not a unix socket
+    // (relay-probe's tetragon_exposed host fact); once per connection.
+    // Enforcement is not refused (step-08a-decisions.md J4).
+    TETRAGON_EXPOSED = 13;
   }
   Kind   kind      = 1;
   string detail    = 2; // bounded 4 KiB, no secrets

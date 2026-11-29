@@ -17,7 +17,9 @@ import "time"
 //
 // 2: tetragon_env_collection and tetragon_env_collection_source
 // (step-07b-decisions-3.md F4).
-const HostFactsSchemaVersion = 2
+// 3: tetragon_tcp_listeners, tetragon_exposed and tetragon_exposed_detail
+// (step-08a-decisions.md J4).
+const HostFactsSchemaVersion = 3
 
 // HostFactsPath is the default path cmd/relay-probe writes to and
 // LoadHostCapabilities reads from (step 3 prompt Part C4).
@@ -36,6 +38,15 @@ const (
 	EnvCollectionOn      = "on"
 	EnvCollectionOff     = "off"
 	EnvCollectionUnknown = "unknown"
+)
+
+// TetragonExposed values (step-08a-decisions.md J4): whether the running
+// Tetragon serves anything on TCP beyond a loopback-only health or
+// metrics server, or its gRPC server-address is not a unix socket.
+const (
+	ExposedYes     = "yes"
+	ExposedNo      = "no"
+	ExposedUnknown = "unknown"
 )
 
 // HostFacts is the versioned schema cmd/relay-probe writes to
@@ -122,4 +133,18 @@ type HostFacts struct {
 	TetragonUnitPresent bool `json:"tetragon_unit_present"`
 	// TetragonUnitPath is the unit file found, or why none was.
 	TetragonUnitPath string `json:"tetragon_unit_path,omitempty"`
+
+	// TetragonTCPListeners lists the running Tetragon's listening TCP
+	// sockets ("addr:port"), from /proc/net/tcp and tcp6 matched to its
+	// socket inodes (J4). Empty is the shipped configuration.
+	TetragonTCPListeners []string `json:"tetragon_tcp_listeners,omitempty"`
+	// TetragonExposed is ExposedYes, ExposedNo or ExposedUnknown (J4):
+	// "yes" when a listener isn't a loopback-only health or metrics
+	// server, a health or metrics address isn't loopback, or the gRPC
+	// server-address isn't a unix socket. relayd raises
+	// Alert{TETRAGON_EXPOSED} once per connection; enforcement is not
+	// refused (refusing would lower protection, not raise it).
+	TetragonExposed string `json:"tetragon_exposed"`
+	// TetragonExposedDetail says why, for "yes" and "unknown".
+	TetragonExposedDetail string `json:"tetragon_exposed_detail,omitempty"`
 }

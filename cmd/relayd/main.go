@@ -434,6 +434,11 @@ func run(configPath string, auditor *agentAuditor) error {
 	}
 	trustExpiry := &agent.TrustExpiryMonitor{Trust: trustState, Alerter: alerter, Clock: time.Now}
 
+	// J4: the effective Tetragon exposure, from relay-probe's host facts.
+	exposed, exposedDetail := hostCaps.TetragonExposed()
+	if exposed != hostprobe.ExposedNo {
+		auditor.Record(agent.AuditEvent{Step: "tetragon_exposed", Detail: exposed + ": " + exposedDetail})
+	}
 	sessionCfg := agent.SessionConfig{
 		Connector: &agent.RealConnector{
 			Config: func() controlclient.Config {
@@ -457,7 +462,7 @@ func run(configPath string, auditor *agentAuditor) error {
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Outbox:            outbox,
 		Link:              link,
-		OnConnected:       agent.EnvCollectionConnected(alerter, hostCaps.TetragonEnvCollection(), trustExpiry.Connected),
+		OnConnected:       agent.ExposedConnected(alerter, exposed, exposedDetail, agent.EnvCollectionConnected(alerter, hostCaps.TetragonEnvCollection(), trustExpiry.Connected)),
 		OnHeartbeat:       trustExpiry.Check,
 	}
 
