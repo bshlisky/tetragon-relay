@@ -148,7 +148,13 @@ POLICY
 # The canary must exec two external commands: the hook reports the exec's
 # caller, and bash tail-calls a single trailing command (ADR 0020).
 canary() { local rc=0; timeout 10 "${CANARY}" -c '/usr/bin/true; /usr/bin/true' || rc=$?; echo "${rc}"; }
-pins() { echo "pins: $(sudo find /sys/fs/bpf/tetragon* -name 'link*' 2>/dev/null | wc -l) links, $(sudo find /sys/fs/bpf/tetragon* -type f 2>/dev/null | wc -l) files; $(sudo ls /sys/fs/bpf/ | tr '\n' ' ')"; }
+# pins: what is pinned under /sys/fs/bpf and what the kernel has attached
+# (the tarball's own bpftool), as root (the runner can't list bpffs).
+BPFTOOL=/usr/local/lib/tetragon/bpftool
+pins() {
+	sudo bash -c 'l=$(find /sys/fs/bpf -path "*tetragon*" -name "link*" 2>/dev/null | wc -l); o=$(find /sys/fs/bpf -path "*tetragon*" -type f 2>/dev/null | wc -l); echo "pins: ${l} pinned links, ${o} pinned objects; bpffs: $(ls /sys/fs/bpf | tr "\n" " ")"'
+	echo "kernel: $(sudo "${BPFTOOL}" link show 2>/dev/null | grep -cE 'kprobe|perf_event') kprobe links, $(sudo "${BPFTOOL}" prog show 2>/dev/null | grep -c 'kprobe') kprobe programs"
+}
 
 log "V8.0: graceful stop (SIGTERM) with keep-sensors-on-exit"
 ${TETRA} tracingpolicy add /tmp/relay-canary-kill.yaml
@@ -197,6 +203,7 @@ sudo cp /tmp/relay-canary-kill.yaml /etc/tetragon/tetragon.tp.d/relay/relay-cana
 sudo systemctl restart tetragon.service
 wait_active
 wait_policy relay-canary-kill && ok "loaded from tetragon.tp.d/relay/" || bad "persisted relay policy not loaded at start"
+sleep 5 # listed is not yet attached (run 46222581750)
 n=$(${TETRA} tracingpolicy list 2>/dev/null | grep -c relay-canary-kill)
 [ "${n}" = 1 ] && ok "loaded once" || bad "loaded ${n} times"
 rc=$(canary)
@@ -246,6 +253,8 @@ log "V10: auditd rules"
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq auditd >/dev/null
 sudo systemctl start auditd || true
 auditctl -v 2>/dev/null || sudo auditctl -v
+systemctl is-active auditd || sudo journalctl -u auditd --no-pager | tail -5
+sudo auditctl -s
 # auditd's own start may already have loaded rules.d: start from empty.
 sudo auditctl -D >/dev/null
 if sudo auditctl -R /etc/audit/rules.d/tetragon-relay.rules; then ok "auditctl -R loads every rule"; else bad "auditctl -R failed"; fi
@@ -256,6 +265,7 @@ wait_active
 sudo python3 -c 'import ctypes; ctypes.CDLL(None).syscall(321, 0, 0, 0)' || true
 sudo bash -c 'echo x >>/etc/tetragon-relay/audit-probe; rm -f /etc/tetragon-relay/audit-probe'
 sleep 2
+sudo tail -5 /var/log/audit/audit.log 2>&1 | cut -c1-300
 sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "bpf() by python3 audited" || bad "no tetragon-relay-bpf record"
 sudo ausearch -k tetragon-relay-bpf -i 2>/dev/null | grep -q 'exe=/usr/local/bin/tetragon' && bad "Tetragon's own bpf() was audited" || ok "Tetragon's own bpf() not audited"
 sudo ausearch -k tetragon-relay-config -i 2>/dev/null | grep -m1 -E 'type=SYSCALL' && ok "write under /etc/tetragon-relay audited" || bad "no tetragon-relay-config record"
