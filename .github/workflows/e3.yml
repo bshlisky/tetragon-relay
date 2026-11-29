@@ -181,6 +181,7 @@ jobs:
           # transient one (run 45923100259: "Unit tetragon.service not
           # found"). This file is CI scaffolding for Tetragon itself; the
           # relay unit is untouched.
+          sudo install -D -o root -g root -m 0755 packaging/tetragon/tetragon-socket-perms /usr/libexec/tetragon-relay/tetragon-socket-perms
           sudo tee /etc/systemd/system/tetragon.service >/dev/null <<EOF
           [Unit]
           Description=Tetragon (E3 CI)
@@ -193,8 +194,12 @@ jobs:
           Restart=on-failure
           RestartSec=5
           # As the shipped drop-in: a SIGKILLed Tetragon leaves its socket
-          # file behind; remove it so S14 waits for the new one.
+          # file behind; remove it so S14 waits for the new one. Then the
+          # shipped socket-permission script, so the socket is
+          # root:tetragon-relay 0660 before the unit is active (and before
+          # Upholds= starts relayd in S14).
           ExecStartPre=/usr/bin/rm -f /var/run/tetragon/tetragon.sock
+          ExecStartPost=/usr/libexec/tetragon-relay/tetragon-socket-perms
           EOF
           sudo systemctl daemon-reload
           sudo systemctl start tetragon.service

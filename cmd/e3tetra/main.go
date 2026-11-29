@@ -42,7 +42,7 @@ func run(args []string) error {
 	socket := fs.String("socket", "/var/run/tetragon/tetragon.sock", "Tetragon gRPC unix socket")
 	tetragonBinary := fs.String("tetragon-binary", "", "path to the Tetragon daemon binary (for internal/tetra's own socket-peer verification)")
 	relayGroup := fs.String("relay-group", "tetragon-relay", "POSIX group the socket must be owned by")
-	mode := fs.String("mode", "", "preload | list | check | delete | env-probe | add | drain | sentinel-lag")
+	mode := fs.String("mode", "", "preload | list | list-domains | check | delete | env-probe | add | drain | sentinel-lag")
 	domain := fs.String("domain", "", "delete mode: the policy's domain (relayd loads its policies in domain \"relay-managed\")")
 	policyName := fs.String("policy-name", "e3-baseline", "preload mode: the TracingPolicy's metadata.name")
 	expectNames := fs.String("expect-names", "", "check mode: comma-separated list of policy names that must be exactly what is loaded (order-independent)")
@@ -75,6 +75,21 @@ func run(args []string) error {
 	switch *mode {
 	case "preload":
 		return preload(ctx, client, *policyName)
+	case "list-domains":
+		// J2 (S14): every loaded policy as "name domain", sorted.
+		statuses, err := client.ListTracingPolicies(ctx, "")
+		if err != nil {
+			return fmt.Errorf("ListTracingPolicies: %w", err)
+		}
+		lines := make([]string, 0, len(statuses))
+		for _, st := range statuses {
+			lines = append(lines, st.Name+" "+st.Domain)
+		}
+		sort.Strings(lines)
+		for _, l := range lines {
+			fmt.Println(l)
+		}
+		return nil
 	case "list":
 		return list(ctx, client)
 	case "check":
@@ -107,7 +122,7 @@ func run(args []string) error {
 	case "sentinel-lag":
 		return sentinelLag(client, *sentinelDir, *probeFor)
 	default:
-		return fmt.Errorf("--mode must be preload, list, check, delete, env-probe, add, drain or sentinel-lag, got %q", *mode)
+		return fmt.Errorf("--mode must be preload, list, list-domains, check, delete, env-probe, add, drain or sentinel-lag, got %q", *mode)
 	}
 }
 

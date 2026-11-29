@@ -707,68 +707,123 @@ scenario_s7() {
 }
 
 # ---------------------------------------------------------------------
-# S14 (step 8a C3): keep-sensors-on-exit and reconcile after a Tetragon
-# crash. Runs late (before S4): run 46223326267 showed that when it ran
-# right after S7 it left a duplicate policy loaded, which broke later
-# telemetry scenarios. Whatever relay-managed set is loaded (the LKG at
-# this point) is the reference.
-# 1. kill -9 Tetragon; the canary is run while Tetragon is down (recorded,
-#    report F7/Q4: v1.8.0 stops enforcing once it exits);
-# 2. Tetragon's unit restarts it (Restart=on-failure); relayd reconciles.
-#    Asserted: the loaded set is the same as before, no policy is loaded
-#    twice, and at most one drift re-assert (no drift loop).
-# What systemd does to relayd (BindsTo=tetragon.service) is recorded
-# (report Q1), and relayd is started as an operator would if it is down.
+# S14 (step 8a C3; step-08a-decisions.md J1, J2): a Tetragon crash with
+# the shipped Upholds= drop-in on Tetragon's unit, and relayd adopting the
+# directory-loaded copy of its policy instead of loading it twice.
+# 1. An enforce bundle (epoch 20) with S14's own canary policy: APPLIED,
+#    the canary is killed, the policy is relay-managed and persisted.
+# 2. kill -9 Tetragon. Its unit restarts it (RestartSec=1); BindsTo=
+#    stops relayd and Upholds= starts it again, with no operator. Every
+#    step is timed. relayd settles, then adopts the directory copy:
+#    exactly one copy (domain static), no drift, the canary killed again.
+#    The canary run while Tetragon is down is recorded (F7/Q4, ADR 0046).
+# 3. A later bundle (epoch 21) without the policy: APPLIED, and the
+#    adopted copy is unloaded and its persisted file removed.
+# Runs before S4 (revocation is terminal). The drop-in is removed before
+# relayd is stopped: with it, a stop is undone at once (ADR 0045).
 # ---------------------------------------------------------------------
+S14_CANARY=/usr/local/bin/e3-s14-canary-sh
+UPHOLDS_SRC=packaging/tetragon/tetragon.service.d/55-tetragon-relay-upholds.conf
+UPHOLDS_DST=/etc/systemd/system/tetragon.service.d/55-tetragon-relay-upholds.conf
+s14_canary() {
+	local rc=0
+	timeout 20 "${S14_CANARY}" -c "/usr/bin/true; /usr/bin/true" || rc=$?
+	echo "${rc}"
+}
+s14_copies() { "${BIN_DIR}/e3tetra" --mode=list-domains --tetragon-binary "${TETRAGON_BIN}" | grep '^e3-s14-canary-v' || true; }
+now_ms() { date +%s%3N; }
+# journal_ms STEP T0_MS: ms from T0 to relayd's first STEP record after it.
+journal_ms() {
+	local ts
+	ts=$(sudo journalctl -u "${UNIT}" --since "@$(($2 / 1000))" -o short-unix --no-pager | grep "\"step\":\"$1\"" | head -1 | awk '{print $1}')
+	[ -n "${ts}" ] && awk -v a="${ts}" -v b="$2" 'BEGIN { printf "%d", a * 1000 - b }' || echo never
+}
 scenario_s14() {
-	log "S14: kill -9 Tetragon; canary while it is down; reconcile after its restart, no duplicates"
+	log "S14: kill -9 Tetragon; Upholds= restarts relayd; the directory copy is adopted (one copy), enforcing, and removable"
 	write_dropins "e3.conf=$(e3_dropin)"
 	ok=true
-	start_controller s14 --mode steady --min-heartbeats 30 --heartbeat-deadline 900s --overall-timeout 900s
+	sudo install -o root -g root -m 0755 /usr/bin/bash "${S14_CANARY}"
+	canary_policy e3-s14-canary "${S14_CANARY}" >"${BUNDLE_DIR}/e3-s14-canary.yaml"
+	canary_policy e3-s14-after /usr/local/bin/e3-s14-not-a-binary >"${BUNDLE_DIR}/e3-s14-after.yaml"
+	sign_bundle "${BUNDLE_DIR}/s14-enforce.json" "${E3_KEYS}/v3/targets.key" 20 enforce "e3-s14-canary=${BUNDLE_DIR}/e3-s14-canary.yaml" || ok=false
+	sign_bundle "${BUNDLE_DIR}/s14-drop.json" "${E3_KEYS}/v3/targets.key" 21 monitor "e3-s14-after=${BUNDLE_DIR}/e3-s14-after.yaml" || ok=false
+
+	log "S14.1: enforce bundle with the S14 canary policy"
+	start_controller s14a --mode bundles --overall-timeout 360s --apply-timeout 240s \
+		--bundle "${BUNDLE_DIR}/s14-enforce.json" --expect APPLIED
 	start_unit || ok=false
-	wait_journal_step session_connected 60 || ok=false
-	sleep 70 # one reconcile cycle: start from Tetragon matching the LKG
-	before=$("${BIN_DIR}/e3tetra" --mode=list --tetragon-binary "${TETRAGON_BIN}" | grep -v '^relay-sentinel-' | sort)
-	echo "S14: loaded before: $(tr '\n' ',' <<<"${before}")"
-	echo "S14: canary with Tetragon running: rc=$(run_canary)"
-	tpid=$(systemctl show tetragon.service -p MainPID --value)
-	sudo kill -9 "${tpid}"
-	sleep 1
-	rc=$(run_canary)
-	echo "S14.1: canary 1 s after kill -9 of Tetragon (pid ${tpid}): rc=${rc}; tetragon now: $(pgrep -x tetragon || echo none)"
-	[ "${rc}" = 137 ] || echo "S14.1 FINDING: canary not killed while Tetragon was down (rc=${rc}); report F7/Q4"
-	echo "S14: 3 s after the kill: relayd $(systemctl is-active "${UNIT}"), tetragon $(systemctl is-active tetragon.service)"
-	for _ in $(seq 1 60); do
-		systemctl is-active --quiet tetragon.service && [ -S "${TETRAGON_SOCKET}" ] && break
-		sleep 1
+	wait "${ctrl_pid}" || ok=false
+	cat /tmp/e3controller-s14a.log
+	before=$(s14_copies)
+	echo "S14.1: loaded: ${before}"
+	name=$(awk '{print $1}' <<<"${before}" | head -1)
+	[ "$(wc -l <<<"${before}")" = 1 ] && [ "$(awk '{print $2}' <<<"${before}")" = relay-managed ] || { echo "S14.1: want one relay-managed copy" >&2; ok=false; }
+	sudo test -f "/etc/tetragon/tetragon.tp.d/relay/${name}.json" || { echo "S14.1: ${name} not persisted" >&2; ok=false; }
+	rc=$(s14_canary)
+	[ "${rc}" = 137 ] || { echo "S14.1: canary rc=${rc}, want 137" >&2; ok=false; }
+
+	log "S14.2: kill -9 Tetragon"
+	# J1: the shipped drop-in, verbatim, on e3's Tetragon unit. Installed
+	# only now, with relayd running: with it, a daemon-reload starts relayd
+	# at once, before S14.1's controller would be listening.
+	sudo install -D -o root -g root -m 0644 "${REPO_ROOT}/${UPHOLDS_SRC}" "${UPHOLDS_DST}"
+	cmp "${REPO_ROOT}/${UPHOLDS_SRC}" "${UPHOLDS_DST}" || ok=false
+	sudo systemctl daemon-reload
+	systemctl show tetragon.service -p Upholds -p RestartUSec --no-pager
+	[ "$(systemctl show tetragon.service -p RestartUSec --value)" = 1s ] || { echo "S14: the drop-in's RestartSec=1 is not in effect" >&2; ok=false; }
+	inv0=$(systemctl show "${UNIT}" -p InvocationID --value)
+	t_down="" t_relay_down="" t_active="" t_relay="" t_enf="" down_rc=""
+	t0=$(now_ms)
+	SCENARIO_SINCE=$(date -d "@$((t0 / 1000))" '+%Y-%m-%d %H:%M:%S')
+	sudo kill -9 "$(systemctl show tetragon.service -p MainPID --value)"
+	while [ $(($(now_ms) - t0)) -lt 90000 ]; do
+		t=$(($(now_ms) - t0))
+		ts=$(systemctl is-active tetragon.service)
+		rs=$(systemctl is-active "${UNIT}")
+		[ -z "${t_down}" ] && [ "${ts}" != active ] && t_down=${t}
+		[ -z "${t_relay_down}" ] && [ "${rs}" != active ] && t_relay_down=${t}
+		[ -n "${t_down}" ] && [ -z "${t_active}" ] && [ "${ts}" = active ] && t_active=${t}
+		if [ -n "${t_relay_down}" ] && [ -z "${t_relay}" ] && [ "${rs}" = active ] && [ "$(systemctl show "${UNIT}" -p InvocationID --value)" != "${inv0}" ]; then t_relay=${t}; fi
+		if [ -n "${t_down}" ] && [ -z "${t_enf}" ]; then
+			rc=$(s14_canary)
+			[ -z "${down_rc}" ] && [ -z "${t_active}" ] && down_rc=${rc}
+			[ "${rc}" = 137 ] && t_enf=$(($(now_ms) - t0))
+		fi
+		[ -n "${t_active}" ] && [ -n "${t_relay}" ] && [ -n "${t_enf}" ] && break
+		sleep 0.05
 	done
-	systemctl is-active --quiet tetragon.service || { echo "Tetragon did not restart" >&2; ok=false; }
-	sudo chown root:tetragon-relay "${TETRAGON_SOCKET}"
-	sudo chmod 660 "${TETRAGON_SOCKET}"
-	sleep 20
-	relayd_state=$(systemctl is-active "${UNIT}")
-	echo "S14: relayd after Tetragon's automatic restart: ${relayd_state} (NRestarts=$(systemctl show "${UNIT}" -p NRestarts --value))"
-	if [ "${relayd_state}" != active ]; then
-		echo "S14 FINDING: BindsTo= stopped relayd with Tetragon, and nothing started it again (report Q1); starting it as an operator would"
-		since_keep=${SCENARIO_SINCE}
-		start_unit || ok=false
-		SCENARIO_SINCE=${since_keep}
-	fi
-	wait_journal_step session_connected 60 || ok=false
-	sleep 130 # two reconcile cycles
-	after=$("${BIN_DIR}/e3tetra" --mode=list --tetragon-binary "${TETRAGON_BIN}" | grep -v '^relay-sentinel-' | sort)
-	echo "S14.2: loaded after: $(tr '\n' ',' <<<"${after}")"
-	dups=$(uniq -d <<<"${after}")
-	[ -z "${dups}" ] || { echo "S14.2: loaded twice after Tetragon's restart: ${dups} (report Q5)" >&2; ok=false; }
-	[ "$(uniq <<<"${after}")" = "$(uniq <<<"${before}")" ] || { echo "S14.2: the loaded set changed across the restart" >&2; ok=false; }
+	wait_journal_step policy_adopted 60 || ok=false
+	echo "S14 TIMINGS (ms after kill -9): tetragon not active ${t_down:-never}, relayd stopped (BindsTo) ${t_relay_down:-never}, tetragon active again ${t_active:-never}, relayd started again (Upholds) ${t_relay:-never}, canary killed again ${t_enf:-never}, relayd settled $(journal_ms tetragon_settled "${t0}"), adopted $(journal_ms policy_adopted "${t0}")"
+	[ "${down_rc:-none}" = 137 ] || echo "S14.2 FINDING: canary rc=${down_rc:-not run} while Tetragon was down (F7/Q4, ADR 0046)"
+	[ -n "${t_relay}" ] || { echo "S14.2: relayd was not started again by Upholds= (state $(systemctl is-active "${UNIT}"))" >&2; ok=false; }
+	[ -n "${t_enf}" ] || { echo "S14.2: canary not killed again within 90 s" >&2; ok=false; }
+	sleep 70 # a periodic reconcile cycle after the adoption
+	after=$(s14_copies)
+	echo "S14.2: loaded after the restart: ${after}"
+	[ "${after}" = "${name} static" ] || { echo "S14.2: want exactly one copy, '${name} static' (adopted)" >&2; ok=false; }
 	journal=$(scenario_journal)
+	grep -E '"step":"(tetragon_settled|tetragon_settle_timeout|policy_adopted|reconcile_[a-z_]*|drift_[a-z_]*|foreign_policy_with_relay_name)"' <<<"${journal}" | cut -c1-400
 	drifts=$(grep -c '"step":"drift_detected"' <<<"${journal}" || true)
-	echo "S14.2: drift_detected records since the scenario began: ${drifts}"
-	grep -E '"step":"(drift_[a-z_]*|reconcile_[a-z_]*)"' <<<"${journal}" | tail -8 | cut -c1-400
-	[ "${drifts}" -le 1 ] || { echo "S14.2: drift loop (${drifts} drift_detected)" >&2; ok=false; }
-	echo "S14.2: canary after the restart and reconcile: rc=$(run_canary)"
-	kill "${ctrl_pid}" 2>/dev/null
-	wait "${ctrl_pid}" 2>/dev/null
+	foreign=$(grep -c '"step":"foreign_policy_with_relay_name"' <<<"${journal}" || true)
+	[ "${drifts}" = 0 ] && [ "${foreign}" = 0 ] || { echo "S14.2: drift_detected=${drifts} foreign=${foreign} after the restart, want 0 and 0" >&2; ok=false; }
+	rc=$(s14_canary)
+	[ "${rc}" = 137 ] || { echo "S14.2: canary rc=${rc} after the adoption, want 137" >&2; ok=false; }
+
+	log "S14.3: a later bundle without the adopted policy unloads it"
+	start_controller s14b --mode bundles --overall-timeout 360s --apply-timeout 240s \
+		--bundle "${BUNDLE_DIR}/s14-drop.json" --expect APPLIED
+	sudo systemctl restart "${UNIT}" || ok=false # connect now, not after the reconnect backoff
+	wait "${ctrl_pid}" || ok=false
+	cat /tmp/e3controller-s14b.log
+	gone=$(s14_copies)
+	[ -z "${gone}" ] || { echo "S14.3: still loaded: ${gone}" >&2; ok=false; }
+	sudo test -e "/etc/tetragon/tetragon.tp.d/relay/${name}.json" && { echo "S14.3: ${name}.json still persisted" >&2; ok=false; }
+	rc=$(s14_canary)
+	[ "${rc}" = 0 ] || { echo "S14.3: canary rc=${rc} after the drop, want 0" >&2; ok=false; }
+	echo "S14.3: loaded: $(loaded_names)"
+
+	sudo rm -f "${UPHOLDS_DST}"
+	sudo systemctl daemon-reload
 	stop_unit
 	record_result S14 "$([ "${ok}" = true ] && echo PASS || echo FAIL)"
 }

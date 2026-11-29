@@ -264,6 +264,7 @@ rc=$(canary)
 relay_inv0=$(systemctl show tetragon-relay.service -p InvocationID --value)
 now_ms() { date +%s%3N; }
 t_down="" t_relay_down="" t_active="" t_sock="" t_ready="" t_relay="" t_enf=""
+sock_ino0=$(sudo stat -c %i "${SOCK}")
 t0=$(now_ms)
 sudo kill -9 "$(systemctl show tetragon.service -p MainPID --value)"
 while [ $(($(now_ms) - t0)) -lt 60000 ]; do
@@ -274,7 +275,8 @@ while [ $(($(now_ms) - t0)) -lt 60000 ]; do
 	[ -z "${t_relay_down}" ] && [ "${rs}" != active ] && t_relay_down=${t}
 	if [ -n "${t_down}" ]; then
 		[ -z "${t_active}" ] && [ "${ts}" = active ] && t_active=${t}
-		[ -z "${t_sock}" ] && [ "$(sudo stat -c '%U %G %a' "${SOCK}" 2>/dev/null)" = "root tetragon-relay 660" ] && t_sock=${t}
+		# The new instance's socket (a new inode), with its permissions.
+		[ -z "${t_sock}" ] && [ "$(sudo stat -c '%i %U %G %a' "${SOCK}" 2>/dev/null)" != "${sock_ino0} root tetragon-relay 660" ] && [ "$(sudo stat -c '%U %G %a' "${SOCK}" 2>/dev/null)" = "root tetragon-relay 660" ] && t_sock=${t}
 		[ -z "${t_ready}" ] && ${TETRA} status 2>/dev/null | grep -q 'Health Status: running' && t_ready=${t}
 	fi
 	if [ -n "${t_relay_down}" ] && [ -z "${t_relay}" ] && [ "${rs}" = active ] && [ "$(systemctl show tetragon-relay.service -p InvocationID --value)" != "${relay_inv0}" ]; then t_relay=${t}; fi
@@ -282,7 +284,7 @@ while [ $(($(now_ms) - t0)) -lt 60000 ]; do
 	[ -n "${t_active}" ] && [ -n "${t_ready}" ] && [ -n "${t_relay}" ] && [ -n "${t_enf}" ] && [ -n "${t_sock}" ] && break
 	sleep 0.05
 done
-echo "V9 TIMINGS (ms after kill -9): tetragon not active ${t_down:-never}, relayd stopped (BindsTo) ${t_relay_down:-never}, tetragon active again ${t_active:-never}, socket root:tetragon-relay 0660 ${t_sock:-never}, GetHealth running ${t_ready:-never}, relayd started again (Upholds) ${t_relay:-never}, canary killed again ${t_enf:-never}"
+echo "V9 TIMINGS (ms after kill -9): tetragon not active ${t_down:-never}, relayd stopped (BindsTo) ${t_relay_down:-never}, tetragon active again ${t_active:-never}, new socket root:tetragon-relay 0660 ${t_sock:-never}, GetHealth running ${t_ready:-never}, relayd started again (Upholds) ${t_relay:-never}, canary killed again ${t_enf:-never}"
 [ -n "${t_active}" ] && ok "Tetragon active again ${t_active} ms after kill -9" || bad "Tetragon not active again within 60 s"
 [ -n "${t_relay_down}" ] && ok "BindsTo= stopped relayd with Tetragon (${t_relay_down} ms)" || bad "relayd was not stopped with Tetragon"
 [ -n "${t_relay}" ] && ok "Upholds= started relayd again ${t_relay} ms after kill -9" || bad "relayd not started again within 60 s ($(systemctl is-active tetragon-relay.service))"
