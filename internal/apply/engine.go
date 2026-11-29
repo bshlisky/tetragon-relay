@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	tetragonpb "github.com/bshlisky/tetragon-relay/third_party/tetragon/v1.8.0/api/v1/tetragon"
 
@@ -79,6 +80,10 @@ type Config struct {
 	// none, Apply refuses to load anything (APPLY_FAILED): no window
 	// could ever pass.
 	Sentinel Sentinel
+	// SettleInterval and SettleMax bound WaitSettled (J2): 1 s and 15 s
+	// when zero; tests shorten them.
+	SettleInterval time.Duration
+	SettleMax      time.Duration
 }
 
 func (c Config) domain() string {
@@ -165,25 +170,16 @@ func (e *Engine) resolve(bundle *verify.Bundle) ([]resolvedPolicy, error) {
 	return out, nil
 }
 
-// existingManaged lists every relay-managed policy currently loaded,
-// keyed by its base (bundle) policy name (Part D1's isRelayManaged gate).
-func (e *Engine) existingManaged(ctx context.Context) (map[string]string, error) {
-	statuses, err := e.client.ListTracingPolicies(ctx, e.cfg.domain())
+// existingManaged lists every policy this engine manages, keyed by its
+// base (bundle) policy name: the relay-managed ones (Part D1's
+// isRelayManaged gate) and the directory-loaded copies it adopts against
+// the current LKG (J2, classify).
+func (e *Engine) existingManaged(ctx context.Context) (map[string]managedCopy, error) {
+	c, err := e.classifyNow(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("apply: list tracing policies: %w", err)
+		return nil, err
 	}
-	out := make(map[string]string)
-	for _, s := range statuses {
-		if !isRelayManaged(s.Name, s.Domain) {
-			continue
-		}
-		baseName, _, _, ok := parseLoadedName(s.Name)
-		if !ok {
-			continue
-		}
-		out[baseName] = s.Name
-	}
-	return out, nil
+	return c.managed, nil
 }
 
 // Apply implements step 3 prompt Part D end to end.
@@ -224,30 +220,29 @@ func (e *Engine) Apply(ctx context.Context, result *verify.Result) (*Result, err
 	desiredLoadedNames := make(map[string]bool, len(resolved))
 	for _, r := range resolved {
 		desiredLoadedNames[r.loadedName] = true
-		if existing[r.baseName] != r.loadedName {
+		if existing[r.baseName].loadedName != r.loadedName {
 			additions = append(additions, r)
 		}
 	}
-	var removals []string
-	for baseName, loadedName := range existing {
-		if desiredLoadedNames[loadedName] {
+	var removals []managedCopy
+	for _, c := range existing {
+		if desiredLoadedNames[c.loadedName] {
 			continue
 		}
-		_ = baseName
-		removals = append(removals, loadedName)
+		removals = append(removals, c)
 	}
 
 	e.audit("apply_plan", fmt.Sprintf("additions=%d removals=%d", len(additions), len(removals)), nil, "")
 
 	added, err := e.addAll(ctx, additions)
 	if err != nil {
-		e.deleteAll(ctx, resolvedNames(added)) // Part D3: undo only what this attempt added
+		e.deleteAll(ctx, e.resolvedNames(added)) // Part D3: undo only what this attempt added
 		e.audit("apply_add_failed", err.Error(), err, "")
 		return &Result{Status: StatusApplyFailed, Detail: err.Error()}, ErrApplyFailed
 	}
 
 	if err := e.confirmLoaded(ctx, added); err != nil {
-		e.deleteAll(ctx, resolvedNames(added))
+		e.deleteAll(ctx, e.resolvedNames(added))
 		e.audit("apply_confirm_failed", err.Error(), err, "")
 		return &Result{Status: StatusApplyFailed, Detail: err.Error()}, ErrApplyFailed
 	}
@@ -403,25 +398,27 @@ func (e *Engine) confirmLoaded(ctx context.Context, added []resolvedPolicy) erro
 // failures (used both for Part D3's "delete only what this attempt added"
 // cleanup and for ordinary removals), and returns the names that failed to
 // delete.
-func (e *Engine) deleteAll(ctx context.Context, names []string) []string {
+// Each copy is deleted in its own domain: an adopted copy lives in
+// Tetragon's static domain (J2).
+func (e *Engine) deleteAll(ctx context.Context, copies []managedCopy) []string {
 	var failed []string
-	for _, n := range names {
-		if err := e.client.DeleteTracingPolicy(ctx, n, e.cfg.domain()); err != nil {
-			failed = append(failed, n)
-			e.audit("delete_failed", err.Error(), err, n)
+	for _, c := range copies {
+		if err := e.client.DeleteTracingPolicy(ctx, c.loadedName, c.domain); err != nil {
+			failed = append(failed, c.loadedName)
+			e.audit("delete_failed", err.Error(), err, c.loadedName)
 		}
 	}
 	return failed
 }
 
-// resolvedNames extracts the loaded names from a []resolvedPolicy, for
-// callers of deleteAll.
-func resolvedNames(rs []resolvedPolicy) []string {
-	names := make([]string, 0, len(rs))
+// resolvedNames turns what this attempt added (always in this engine's
+// own domain) into copies for deleteAll.
+func (e *Engine) resolvedNames(rs []resolvedPolicy) []managedCopy {
+	copies := make([]managedCopy, 0, len(rs))
 	for _, r := range rs {
-		names = append(names, r.loadedName)
+		copies = append(copies, managedCopy{loadedName: r.loadedName, domain: e.cfg.domain()})
 	}
-	return names
+	return copies
 }
 
 func (e *Engine) persist(resolved []resolvedPolicy) error {
@@ -433,7 +430,7 @@ func (e *Engine) persist(resolved []resolvedPolicy) error {
 }
 
 func (e *Engine) currentDigest(ctx context.Context) (string, error) {
-	statuses, err := e.client.ListTracingPolicies(ctx, e.cfg.domain())
+	statuses, err := e.client.ListTracingPolicies(ctx, "")
 	if err != nil {
 		return "", err
 	}

@@ -50,14 +50,14 @@ func (e *Engine) rollback(ctx context.Context, reason string) (*Result, error) {
 	desired := make(map[string]bool, len(resolved))
 	for _, r := range resolved {
 		desired[r.loadedName] = true
-		if existing[r.baseName] != r.loadedName {
+		if existing[r.baseName].loadedName != r.loadedName {
 			additions = append(additions, r)
 		}
 	}
-	var removals []string
-	for _, loadedName := range existing {
-		if !desired[loadedName] {
-			removals = append(removals, loadedName)
+	var removals []managedCopy
+	for _, c := range existing {
+		if !desired[c.loadedName] {
+			removals = append(removals, c)
 		}
 	}
 

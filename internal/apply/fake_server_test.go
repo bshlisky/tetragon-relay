@@ -141,6 +141,15 @@ func (f *fakeServer) DeleteTracingPolicy(_ context.Context, req *tetragonpb.Dele
 		delete(f.sentinels, req.GetName())
 		return &tetragonpb.DeleteTracingPolicyResponse{}, nil
 	}
+	// v1.8.0 deletes by (name, namespace, domain), and the server maps an
+	// empty domain to "grpc" (pkg/server/server.go DeleteTracingPolicy).
+	want := req.GetDomain()
+	if want == "" {
+		want = "grpc"
+	}
+	if d, ok := f.domain[req.GetName()]; !ok || d != want {
+		return nil, status.Error(codes.NotFound, fmt.Sprintf("fake: tracing policy %s in domain %s does not exist", req.GetName(), want))
+	}
 	delete(f.domain, req.GetName())
 	delete(f.yaml, req.GetName())
 	f.snapshotLocked()

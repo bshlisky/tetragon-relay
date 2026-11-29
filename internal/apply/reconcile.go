@@ -24,6 +24,15 @@ type DriftReport struct {
 	// re-assert itself failed (ROLLBACK_FAILED-shaped outcome; the
 	// caller's state machine should alert the same way).
 	ReassertError error
+	// Adopted lists the directory-loaded copies this call adopted (J2):
+	// relay-managed from now on, counted in the comparison above.
+	Adopted []string
+	// Foreign lists every loaded policy with a relay-pattern name that is
+	// neither relay-managed nor adoptable, as "name@domain(reason)". They
+	// are never unloaded and don't count as drift (re-asserting can't
+	// change them); the caller raises Alert{DRIFT} with
+	// ForeignPolicyDetail every cycle (J2).
+	Foreign []string
 }
 
 // lkgTampered reports the LKG store's tamper state, if it can report one.
@@ -84,16 +93,16 @@ func (e *Engine) Reconcile(ctx context.Context, reassertOnDrift bool) (*DriftRep
 		desired[loadedName] = true
 	}
 
-	existing, err := e.existingManaged(ctx)
+	c, err := e.classifyNow(ctx)
 	if err != nil {
 		return nil, err
 	}
-	existingLoadedNames := make(map[string]bool, len(existing))
-	for _, loadedName := range existing {
-		existingLoadedNames[loadedName] = true
+	existingLoadedNames := make(map[string]bool, len(c.managed))
+	for _, mc := range c.managed {
+		existingLoadedNames[mc.loadedName] = true
 	}
 
-	report := &DriftReport{}
+	report := &DriftReport{Adopted: c.adopted, Foreign: c.foreign}
 	for loadedName := range desired {
 		if !existingLoadedNames[loadedName] {
 			report.Missing = append(report.Missing, loadedName)

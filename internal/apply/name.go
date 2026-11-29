@@ -74,3 +74,14 @@ func isRelayManaged(name, domain string) bool {
 	_, _, _, ok := parseLoadedName(name)
 	return ok
 }
+
+// isStaticRelayNamed reports whether a policy in Tetragon's static domain
+// (directory-loaded) has a relay-pattern name: an adoption candidate (J2),
+// and part of the loaded digest either way.
+func isStaticRelayNamed(name, domain string) bool {
+	if domain != TetragonStaticDomain {
+		return false
+	}
+	_, _, _, ok := parseLoadedName(name)
+	return ok
+}
