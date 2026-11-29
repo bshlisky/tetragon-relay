@@ -280,8 +280,9 @@ func (e *Engine) Apply(ctx context.Context, result *verify.Result) (*Result, err
 			return res, rerr
 		}
 		e.audit("health_window_failed", string(out.reason), nil, "")
-		if out.reason == reasonUnattributedEnforcement {
-			// G1: the detail carries the unattributed count.
+		if out.reason == reasonUnattributedEnforcement || out.reason == reasonParentlessEnforcement {
+			// G1, H3: the detail carries the unattributed and
+			// missing-parent counts.
 			return e.rollback(ctx, string(out.reason)+": "+summary)
 		}
 		return e.rollback(ctx, string(out.reason))

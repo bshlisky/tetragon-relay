@@ -311,6 +311,89 @@ func TestRunHealthWindow_UnattributedSigkill_RolledBack(t *testing.T) {
 	}
 }
 
+// parentless is an attributed event from the window's policy whose parent
+// is missing (step-07b closing review H3).
+func parentless(action tetragonpb.KprobeAction, parent *tetragonpb.Process, ancestors ...*tetragonpb.Process) tetra.Event {
+	return tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: "p1-v1-00000000", FunctionName: "security_bprm_check",
+		Process: &tetragonpb.Process{Binary: "/usr/bin/canary"}, Parent: parent, Ancestors: ancestors, Action: action}}
+}
+
+// H3: a kill action whose parent (or an ancestor link) is missing is an
+// admin-path hit: ROLLED_BACK, with the count in the summary.
+func TestRunHealthWindow_ParentlessSigkill_RolledBack(t *testing.T) {
+	cases := map[string]tetra.Event{
+		"no_parent":       parentless(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, nil),
+		"empty_parent":    parentless(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, &tetragonpb.Process{ExecId: "x"}),
+		"nil_ancestor":    parentless(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, &tetragonpb.Process{Binary: "/usr/local/bin/launcher"}, nil),
+		"ancestor_no_bin": parentless(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, &tetragonpb.Process{Binary: "/usr/local/bin/launcher"}, &tetragonpb.Process{ExecId: "y"}),
+		"lsm_override":    {Lsm: &tetragonpb.ProcessLsm{PolicyName: "p1-v1-00000000", Process: &tetragonpb.Process{Binary: "/usr/bin/canary"}, Action: tetragonpb.KprobeAction_KPROBE_ACTION_OVERRIDE}},
+		"uprobe_signal":   {Uprobe: &tetragonpb.ProcessUprobe{PolicyName: "p1-v1-00000000", Process: &tetragonpb.Process{Binary: "/usr/bin/canary"}, Action: tetragonpb.KprobeAction_KPROBE_ACTION_SIGNAL}},
+	}
+	for name, ev := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := newInProcessClient(true)
+			c.events = []tetra.Event{ev}
+			out := run(t, c, newFakeSentinel(t, c.deliver), true, fastWindow())
+			if out.passed || out.reason != reasonParentlessEnforcement || out.stats.MissingParent != 1 || out.stats.Unattributed != 0 {
+				t.Fatalf("passed=%t reason=%s stats=%s, want reasonParentlessEnforcement", out.passed, out.reason, out.stats.Summary())
+			}
+			if !strings.Contains(out.stats.Summary(), "missing_parent=1") {
+				t.Fatalf("summary lacks the count: %s", out.stats.Summary())
+			}
+		})
+	}
+}
+
+// H3: Post events with a missing parent are counted and reported, but do
+// not extend the window or make it unverifiable: it passes on time.
+func TestRunHealthWindow_ParentlessPost_CountedNotUnverifiable(t *testing.T) {
+	c := newInProcessClient(true)
+	s := newFakeSentinel(t, c.deliver)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		tk := time.NewTicker(10 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				c.deliver(parentless(tetragonpb.KprobeAction_KPROBE_ACTION_POST, nil))
+			}
+		}
+	}()
+	out := run(t, c, s, true, fastWindow())
+	if !out.passed {
+		t.Fatalf("passed=%t reason=%s stats=%s, want a pass", out.passed, out.reason, out.stats.Summary())
+	}
+	if out.stats.MissingParent == 0 || out.stats.Restarts != 0 || out.stats.Unattributed != 0 {
+		t.Fatalf("stats = %s; want missing-parent events counted, no restarts", out.stats.Summary())
+	}
+	if !strings.Contains(out.stats.Summary(), fmt.Sprintf("missing_parent=%d", out.stats.MissingParent)) {
+		t.Fatalf("summary lacks the count: %s", out.stats.Summary())
+	}
+}
+
+// A sentinel event, or an event with its parent and ancestors present, is
+// never a missing parent.
+func TestParentMissing_Scope(t *testing.T) {
+	const sent = "relay-sentinel-0123abcd"
+	bash := &tetragonpb.Process{Binary: "/usr/local/bin/launcher"}
+	if parentMissing(tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{PolicyName: sent}}, sent) {
+		t.Error("the sentinel's own events are not checked")
+	}
+	if parentMissing(parentless(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, bash), sent) {
+		t.Error("a parent and no ancestors list is complete")
+	}
+	if parentMissing(parentless(tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL, bash, bash), sent) {
+		t.Error("a parent and full ancestors is complete")
+	}
+	if parentMissing(tetra.Event{}, sent) {
+		t.Error("a non-kprobe/uprobe/lsm event is not checked")
+	}
+}
+
 // G1: attribution-less Post events from the window's policy, arriving
 // until MaxWindow, leave the window unverifiable; the count is in the
 // summary, apart from the sentinel latencies.
@@ -392,7 +475,7 @@ func TestUnattributable_Scope(t *testing.T) {
 func TestRunHealthWindow_Surge(t *testing.T) {
 	c := newInProcessClient(true)
 	for i := 0; i < 10; i++ {
-		c.events = append(c.events, tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{Process: &tetragonpb.Process{Binary: "/usr/bin/other"}, Action: tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL}})
+		c.events = append(c.events, tetra.Event{Kprobe: &tetragonpb.ProcessKprobe{Process: &tetragonpb.Process{Binary: "/usr/bin/other"}, Parent: &tetragonpb.Process{Binary: "/usr/local/bin/launcher"}, Action: tetragonpb.KprobeAction_KPROBE_ACTION_SIGKILL}})
 	}
 	cfg := fastWindow()
 	cfg.SurgeThreshold = 3

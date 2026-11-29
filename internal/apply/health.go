@@ -132,6 +132,12 @@ const (
 	// process acted on wasn't admin tooling, so it counts as an admin-path
 	// hit. ROLLED_BACK, not unverifiable.
 	reasonUnattributedEnforcement healthFailureReason = "unattributed_enforcement_event"
+	// reasonParentlessEnforcement means an enforcement event from one of
+	// the window's policies arrived with its process attributed but its
+	// parent missing, or a missing link in its ancestors (step-07b closing
+	// review H3). The admin-path rule walks the process tree, so a missing
+	// link can't be cleared: it counts as an admin-path hit, ROLLED_BACK.
+	reasonParentlessEnforcement healthFailureReason = "parentless_enforcement_event"
 	// reasonEventStreamClosed means GetEvents' stream ended (closed, or
 	// an error) before the window reached a verdict. The window never
 	// sets a deadline on its own stream (it cancels it after deciding),
@@ -169,9 +175,14 @@ type windowStats struct {
 	// process or an empty process.binary (G1); kept apart from the
 	// sentinel latencies.
 	Unattributed int
-	CPUOK        bool
-	CPUUsec      uint64
-	Throttled    uint64
+	// MissingParent counts attributed events from the window's policies
+	// whose parent (or an ancestor entry) is missing (H3). For Post
+	// events it is reported only: processes that started before Tetragon
+	// can legitimately lack parents, and the lab measures how often.
+	MissingParent int
+	CPUOK         bool
+	CPUUsec       uint64
+	Throttled     uint64
 }
 
 // Summary is one bounded line for the audit log, ApplyResult.detail and
@@ -203,7 +214,7 @@ func (s windowStats) Summary() string {
 	if secs <= 0 {
 		secs = 1
 	}
-	fmt.Fprintf(&b, " received=%d rate=%.0f/s unattributed=%d", s.Received, float64(s.Received)/secs, s.Unattributed)
+	fmt.Fprintf(&b, " received=%d rate=%.0f/s unattributed=%d missing_parent=%d", s.Received, float64(s.Received)/secs, s.Unattributed, s.MissingParent)
 	if s.CPUOK {
 		fmt.Fprintf(&b, " relayd_cpu=%.1f%% nr_throttled=+%d", 100*float64(s.CPUUsec)/1e6/secs, s.Throttled)
 	}
@@ -245,6 +256,9 @@ type sentinelShot struct {
 //     attribution (G1) restarts the clean span, as a late sentinel does;
 //     if it carries an enforcement action it fails the window as an
 //     admin-path hit.
+//   - An attributed event whose parent or an ancestor entry is missing
+//     (H3) is counted; with an enforcement action it fails the window as
+//     an admin-path hit, and a Post event does not extend the window.
 //
 // With no sentinel the window can never pass: it ends unverifiable.
 func runHealthWindow(
@@ -436,6 +450,11 @@ func runHealthWindow(
 					return finish(false, reasonUnattributedEnforcement)
 				}
 				restart()
+			} else if parentMissing(ev, sentinel.PolicyName()) {
+				st.MissingParent++
+				if isEnforcementEvent(ev) {
+					return finish(false, reasonParentlessEnforcement)
+				}
 			}
 			eventTimes.add(now)
 			if eventTimes.count(now) > cfg.surgeThreshold() {
@@ -553,6 +572,39 @@ func unattributable(ev tetra.Event, sentinelPolicy string) bool {
 		return false
 	}
 	return proc == nil || proc.GetBinary() == ""
+}
+
+// parentMissing reports whether ev is from one of the window's policies
+// (as unattributable decides) and its parent is missing: no parent, an
+// empty parent.binary, or a nil or binary-less entry in its ancestors
+// (step-07b closing review H3). An empty ancestors list is not a missing
+// link: Tetragon sends ancestors only when a policy asks for them.
+func parentMissing(ev tetra.Event, sentinelPolicy string) bool {
+	var policy string
+	var parent *tetragonpb.Process
+	var ancestors []*tetragonpb.Process
+	switch {
+	case ev.Kprobe != nil:
+		policy, parent, ancestors = ev.Kprobe.GetPolicyName(), ev.Kprobe.GetParent(), ev.Kprobe.GetAncestors()
+	case ev.Uprobe != nil:
+		policy, parent, ancestors = ev.Uprobe.GetPolicyName(), ev.Uprobe.GetParent(), ev.Uprobe.GetAncestors()
+	case ev.Lsm != nil:
+		policy, parent, ancestors = ev.Lsm.GetPolicyName(), ev.Lsm.GetParent(), ev.Lsm.GetAncestors()
+	default:
+		return false
+	}
+	if policy == sentinelPolicy {
+		return false
+	}
+	if parent == nil || parent.GetBinary() == "" {
+		return true
+	}
+	for _, a := range ancestors {
+		if a == nil || a.GetBinary() == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // isEnforcementEvent reports whether ev carries one of Part D5's
