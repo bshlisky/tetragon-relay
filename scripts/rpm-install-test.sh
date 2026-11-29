@@ -40,6 +40,23 @@ else
 	sed -i 's/^expand-check=1/expand-check=0/' /etc/selinux/semanage.conf
 fi
 
+log "J4: a system policy that already declares tetragon_t: %post fails loudly"
+dup=$(mktemp -d)
+printf 'policy_module(tetragon_system, 1.0)\ntype tetragon_t;\n' >"${dup}/tetragon_system.te"
+(cd "${dup}" && make -s -f /usr/share/selinux/devel/Makefile tetragon_system.pp >/dev/null 2>&1) && semodule -n -X 200 -i "${dup}/tetragon_system.pp" && ok "stand-in system module declaring tetragon_t installed" || bad "could not build or install the stand-in module"
+out=$(dnf -y install "${prod}" "${sel}" 2>&1)
+rc=$?
+echo "${out}" | grep -iE 'tetragon-relay-selinux|declar|scriptlet|semodule|error' | grep -vE '^\s+optional at ' | head -20
+echo "dnf rc=${rc}"
+grep -qi 're-declaration\|duplicate declaration' <<<"${out}" && ok "semodule refused the duplicate type declaration" || bad "no re-declaration error from semodule"
+grep -q 'tetragon-relay-selinux: ERROR: the tetragon_relay SELinux module is NOT installed' <<<"${out}" && ok "%post said so clearly" || bad "%post did not report the refused module"
+semodule -l | grep -qx tetragon_relay && bad "tetragon_relay installed beside a duplicate tetragon_t" || ok "tetragon_relay not installed"
+dnf -y -q remove tetragon-relay tetragon-relay-selinux >/dev/null 2>&1
+semodule -n -X 200 -r tetragon_system >/dev/null 2>&1 && ok "stand-in removed" || bad "stand-in not removed"
+rm -rf /etc/tetragon/tetragon.tp.d/relay /etc/tetragon-relay /var/lib/tetragon-relay /var/spool/tetragon-relay 2>/dev/null
+getent passwd tetragon-relay >/dev/null && userdel tetragon-relay 2>/dev/null
+getent group tetragon-relay >/dev/null && groupdel tetragon-relay 2>/dev/null
+
 log "install production + selinux"
 out=$(dnf -y install "${prod}" "${sel}" 2>&1)
 rc=$?

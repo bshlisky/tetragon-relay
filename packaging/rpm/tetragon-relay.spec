@@ -208,6 +208,17 @@ if [ -x /usr/sbin/augenrules ]; then /usr/sbin/augenrules --load >/dev/null 2>&1
 
 %post selinux
 %selinux_modules_install -s targeted %{_datadir}/selinux/packages/targeted/tetragon_relay.pp.bz2
+# ADR 0044 / step-08a-decisions.md J4: the module declares tetragon_t,
+# tetragon_exec_t and tetragon_var_run_t. If the system policy already
+# declares one (a Tetragon SELinux policy from elsewhere), semodule refuses
+# the module ("Re-declaration of type", above) and relayd's Tetragon peer
+# and socket checks would rest on someone else's types: fail loudly.
+. /etc/selinux/config 2>/dev/null || :
+if [ "${SELINUXTYPE:-}" = targeted ] && ! %{_sbindir}/semodule -l 2>/dev/null | grep -qx tetragon_relay; then
+	echo "tetragon-relay-selinux: ERROR: the tetragon_relay SELinux module is NOT installed: semodule refused it (its output is above)." >&2
+	echo "tetragon-relay-selinux: if it reports a re-declaration of tetragon_t, tetragon_exec_t or tetragon_var_run_t, this host's policy already defines Tetragon's types; see install.md, 'SELinux: Tetragon's types already defined'. relayd will refuse the Tetragon socket until this is resolved." >&2
+	exit 1
+fi
 # Port labels (architecture 8.8). -a fails if the port already has a type
 # in the base policy (8443 is http_port_t there), then -m overrides it.
 for p in "relay_ctrl_port_t 8443" "relay_otlp_port_t 4317" "relay_spire_port_t 8081"; do

@@ -72,6 +72,18 @@ reason). In short:
   not managed by relayd);
 - auditd rules, `/etc/audit/rules.d/tetragon-relay.rules`.
 
+**The relay's Tetragon options override yours.** The relay's option directory is read
+after `/etc/tetragon/tetragon.conf.d/` and `/etc/tetragon/tetragon.yaml` (ADR 0044). An edit
+there to `server-address`, `health-server-address`, `metrics-server`,
+`keep-sensors-on-exit`, `release-pinned-bpf` or `enable-process-environment-variables`
+has no effect. A flag or a `TETRAGON_*` variable in a site drop-in still wins over the
+relay's files. relay-probe checks the effective result on the running Tetragon every
+time relayd starts (`tetragon_exposed` in the host facts; step-08a-decisions.md J4):
+Tetragon must have no TCP listener except a health or metrics server on loopback, and
+its gRPC server must be the unix socket. Anything else raises the high-severity alert
+`TETRAGON_EXPOSED` on every connection. relayd still enforces, because refusing would
+lower protection, not raise it.
+
 A site that needs a bigger Tetragon memory bound adds its own drop-in, for example
 `/etc/systemd/system/tetragon.service.d/60-site.conf` with `[Service]` and
 `MemoryHigh=4G`. Size it from the heartbeat's `tetragon_memory_current`.
@@ -149,13 +161,33 @@ enforcing the persisted relay policies, and the controller sees the heartbeat st
   refused.
 - Host facts: `sudo cat /run/tetragon-relay/host-facts.json`. They include the
   kernel's enforcement capabilities, SELinux mode, Secure Boot and lockdown state, the
-  Tetragon binary's sha256 and `tetragon_env_collection` (must be `off`).
+  Tetragon binary's sha256, `tetragon_env_collection` (must be `off`) and
+  `tetragon_exposed` (must be `no`; `tetragon_tcp_listeners` and
+  `tetragon_exposed_detail` say what was found).
   `sudo /usr/libexec/tetragon-relay/relay-probe --report` prints the same facts for a
   human.
 - The controller's view: the heartbeat carries the scopes' epochs, the loaded-policy
   digest, Tetragon's health and memory, and the telemetry backlog.
 - SELinux: `ps -eZ | grep -E 'relayd|tetragon'` shows `relay_t` and `tetragon_t`;
   `ausearch -m AVC -ts recent` should be empty.
+
+### SELinux: Tetragon's types already defined
+
+The `tetragon_relay` module declares `tetragon_t`, `tetragon_exec_t` and
+`tetragon_var_run_t` (ADR 0044). If this host's policy already declares one of them, for
+example from a Tetragon SELinux policy installed some other way, `semodule` refuses the
+module with a re-declaration error. The `tetragon-relay-selinux` package then reports
+`ERROR: the tetragon_relay SELinux module is NOT installed` and its scriptlet fails.
+relayd's Tetragon checks (socket label `tetragon_var_run_t`, peer domain `tetragon_t`) would
+then rest on types this package doesn't control, so don't run relayd that way:
+
+1. Find which module declares the type: `sudo sesearch -T -s tetragon_t` and
+   `sudo semodule -lfull | grep -i tetragon`.
+2. If that module is a leftover, remove it (`sudo semodule -r <name>`), then reinstall
+   the package: `sudo dnf reinstall tetragon-relay-selinux`.
+3. If it is a Tetragon policy your site maintains, keep it and stop here. Tell the platform
+   team: the relay module has to be rebuilt to require those types instead of
+   declaring them. That is a change to this package.
 
 ## 6. journald Forward Secure Sealing
 

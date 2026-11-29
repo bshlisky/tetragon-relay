@@ -8,6 +8,8 @@
 #   V2 install.sh's unit name and path;
 #   V3 the relay's option directory overrides install.sh's conf.d;
 #   V4 no TCP listener (health and metrics off, gRPC on the unix socket);
+#   V4b J4: relay-probe reports tetragon_exposed=no, and yes under a site
+#      drop-in whose TETRAGON_HEALTH_SERVER_ADDRESS overrides the relay's file;
 #   V5 the socket is root:tetragon-relay 0660 after every start;
 #   V6 MemoryHigh and OOMScoreAdjust;
 #   V7 the baseline self-protection policy loads and reports;
@@ -112,6 +114,32 @@ sudo tr '\0' '\n' <"/proc/${pid}/environ" | grep -E '^TETRAGON_' || true
 log "V4: no TCP listener"
 sudo ss -ltnpH | grep -E "pid=${pid}," && bad "Tetragon listens on TCP" || ok "Tetragon has no TCP listener (gRPC on the unix socket, health and metrics off)"
 sudo ss -lxpH | grep -E "pid=${pid}," | head -3
+
+log "V4b: J4: relay-probe's effective-exposure fact (the RPM's relay-probe)"
+probe_exposed() {
+	sudo /usr/libexec/tetragon-relay/relay-probe --report --tetragon-binary /usr/local/bin/tetragon 2>/dev/null |
+		python3 -c 'import json,sys; f=json.load(sys.stdin); print(f.get("tetragon_exposed"), json.dumps(f.get("tetragon_tcp_listeners") or []), f.get("tetragon_exposed_detail", ""))'
+}
+pe=$(probe_exposed)
+echo "relay-probe: ${pe}"
+[ "${pe%% *}" = no ] && ok "shipped configuration: tetragon_exposed=no (${pe})" || bad "shipped configuration: ${pe}"
+# A site drop-in whose TETRAGON_* variable beats the relay's option file.
+sudo mkdir -p /etc/systemd/system/tetragon.service.d
+printf '[Service]\nEnvironment=TETRAGON_HEALTH_SERVER_ADDRESS=0.0.0.0:6789\n' | sudo tee /etc/systemd/system/tetragon.service.d/60-site-exposed.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart tetragon.service
+wait_active
+sleep 3
+sudo ss -ltnpH | grep -E "pid=$(systemctl show tetragon.service -p MainPID --value)," || true
+pe=$(probe_exposed)
+echo "relay-probe with the override: ${pe}"
+case "${pe}" in yes*6789*) ok "override detected: tetragon_exposed=yes (${pe})" ;; *) bad "override not detected: ${pe}" ;; esac
+sudo rm -f /etc/systemd/system/tetragon.service.d/60-site-exposed.conf
+sudo systemctl daemon-reload
+sudo systemctl restart tetragon.service
+wait_active
+sleep 3
+pid=$(systemctl show tetragon.service -p MainPID --value)
 
 log "V5: socket permissions"
 st=$(sudo stat -c '%F %U %G %a' "${SOCK}")

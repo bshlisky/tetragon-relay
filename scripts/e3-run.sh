@@ -493,6 +493,9 @@ scenario_s3() {
 	sudo cat /sys/fs/cgroup/system.slice/tetragon.service/memory.current /sys/fs/cgroup/system.slice/tetragon.service/memory.high 2>&1 | sed 's/^/G2 tetragon.service cgroup: /'
 	no_sandbox_read_failures || ok=false
 	check_baseline_unchanged || ok=false
+	# J4: relay-probe's effective-exposure fact on a real Tetragon: metrics
+	# on 127.0.0.1:2112 (explained), gRPC on the unix socket.
+	sudo python3 -c 'import json,sys; f=json.load(open(sys.argv[1])); print("J4 host facts: tetragon_exposed=%s listeners=%s detail=%s" % (f.get("tetragon_exposed"), f.get("tetragon_tcp_listeners"), f.get("tetragon_exposed_detail", ""))); sys.exit(0 if f.get("tetragon_exposed") == "no" and f.get("tetragon_tcp_listeners") == ["127.0.0.1:2112"] else 1)' /run/tetragon-relay/host-facts.json || { echo "J4: want tetragon_exposed=no with exactly the loopback metrics listener" >&2; ok=false; }
 	scenario_journal
 	stop_unit
 	record_result S3 "$([ "${ok}" = true ] && echo PASS || echo FAIL)"

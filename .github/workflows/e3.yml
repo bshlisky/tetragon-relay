@@ -189,8 +189,11 @@ jobs:
           [Service]
           Type=simple
           # Step 8a C3 (S14): the shipped keep-sensors-on-exit settings,
-          # and the restart policy of the tarball's own unit.
-          ExecStart=${TETRAGON_BIN} --server-address unix:///var/run/tetragon/tetragon.sock --tracing-policy-dir /etc/tetragon/tetragon.tp.d --bpf-lib ${TETRAGON_BPF_LIB} ${TETRAGON_ENV_FLAG} --metrics-server 127.0.0.1:2112 --keep-sensors-on-exit --release-pinned-bpf=false ${TETRAGON_EXTRA_FLAGS}
+          # and the restart policy of the tarball's own unit. The health
+          # server is off, as shipped (J4: relay-probe would otherwise
+          # report its default :6789, every interface, as exposed); the
+          # metrics server stays on loopback for P5's counters.
+          ExecStart=${TETRAGON_BIN} --server-address unix:///var/run/tetragon/tetragon.sock --tracing-policy-dir /etc/tetragon/tetragon.tp.d --bpf-lib ${TETRAGON_BPF_LIB} ${TETRAGON_ENV_FLAG} --metrics-server 127.0.0.1:2112 --health-server-address= --keep-sensors-on-exit --release-pinned-bpf=false ${TETRAGON_EXTRA_FLAGS}
           Restart=on-failure
           RestartSec=5
           # As the shipped drop-in: a SIGKILLed Tetragon leaves its socket

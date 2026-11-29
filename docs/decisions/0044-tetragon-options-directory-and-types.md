@@ -2,9 +2,10 @@
 
 ## Status
 
-Proposed (step 8a, Parts C3 and D1). Deviates from docs/prompts/step-08a.md C3 ("entries
-in /etc/tetragon/tetragon.conf.d/") and makes architecture 8.8's `tetragon_t` and
-`tetragon_var_run_t` concrete. For the architect's decision (report section 9).
+Accepted (docs/reviews/step-08a-decisions.md J4, with two conditions, both implemented in
+step 8a session 2; see "Conditions" below). Deviates from docs/prompts/step-08a.md C3
+("entries in /etc/tetragon/tetragon.conf.d/") and makes architecture 8.8's `tetragon_t` and
+`tetragon_var_run_t` concrete.
 
 ## Context
 
@@ -70,3 +71,27 @@ module defines it.
   binary predates the module, so install.md and docs/lab.md say to `restorecon` it.
 - If Tetragon is ever installed elsewhere than `/usr/local/bin/tetragon`, the file
   context must follow (and relay-probe's `--tetragon-binary`).
+
+## Conditions (J4)
+
+1. **Our values silently override an admin's edit in `/etc/tetragon/tetragon.conf.d`, so
+   relay-probe checks the effective result.** relay-probe finds the running Tetragon, lists
+   its listening TCP sockets (`/proc/net/tcp` and `tcp6`, state LISTEN, matched to the
+   socket inodes in `/proc/<pid>/fd`), and resolves `server-address`,
+   `health-server-address` and `metrics-server` with Tetragon's precedence (flag,
+   `TETRAGON_*` variable, then the files in read order, then the v1.8.0 defaults
+   `localhost:54321`, `:6789` and empty). The host fact `tetragon_exposed` is `yes` when
+   the gRPC address isn't a unix socket, a health or metrics address isn't loopback, or a
+   listener isn't a loopback health or metrics server (gRPC on TCP, gops, anything else).
+   `tetragon_tcp_listeners` lists what was found. relayd raises `Alert{TETRAGON_EXPOSED}`
+   (new kind 13, high severity) once per connection, and doesn't refuse enforcement.
+   Environment collection was already reported (`tetragon_env_collection`). install.md
+   documents the override. Verified on the real v1.8.0 binary: the packaging host test
+   (V4b) reports `no` for the shipped configuration and `yes` for a site drop-in with
+   `TETRAGON_HEALTH_SERVER_ADDRESS=0.0.0.0:6789`; e3 S3 reports `no` with a loopback
+   metrics server.
+2. **If the system policy already defines `tetragon_t` or the socket type, installing the
+   module fails loudly.** The rpm-install job installs a stand-in module declaring
+   `tetragon_t`, then the packages. `semodule` refuses ours with a re-declaration error,
+   and `%post selinux` checks that `tetragon_relay` is installed and, if it isn't, prints
+   an error naming the cause and exits 1. install.md says what to do.
