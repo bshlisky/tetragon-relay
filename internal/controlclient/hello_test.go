@@ -121,3 +121,11 @@ func TestSendHello_BadNonceSizeIsError(t *testing.T) {
 		t.Fatalf("err = %v, want ErrBadNonceSize", err)
 	}
 }
+
+// Step 8a C6: Hello carries the build flavor and the env-collection fact.
+func TestHelloFields_BuildFlavor(t *testing.T) {
+	h := HelloFields{BuildFlavor: "lab", TetragonEnvCollection: "off"}.toProto()
+	if h.GetBuildFlavor() != "lab" || h.GetTetragonEnvCollection() != "off" {
+		t.Fatalf("hello = %v", h)
+	}
+}

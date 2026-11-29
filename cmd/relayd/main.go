@@ -81,6 +81,9 @@ func main() {
 		os.Exit(1)
 	}
 	auditor := &agentAuditor{inner: jsonAuditor}
+	// Step 8a C6: the build flavor, first, so a lab binary is never
+	// mistaken for production in the journal.
+	auditor.Record(agent.AuditEvent{Step: "build_flavor", Detail: "build_flavor=" + buildFlavor + " version=" + version})
 	if err := run(*configPath, auditor); err != nil {
 		fmt.Fprintf(os.Stderr, "relayd: %v\n", err)
 		os.Exit(1)

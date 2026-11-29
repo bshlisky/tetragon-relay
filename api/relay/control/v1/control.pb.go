@@ -635,8 +635,12 @@ type Hello struct {
 	// step-07b-decisions-3.md F4). "on" also raises
 	// Alert{TETRAGON_ENV_COLLECTION} once per connection.
 	TetragonEnvCollection string `protobuf:"bytes,14,opt,name=tetragon_env_collection,json=tetragonEnvCollection,proto3" json:"tetragon_env_collection,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// "production" or "lab" (step 8a C6). The lab build (the
+	// tetragon-relay-lab RPM, -tags testca) can enroll without SPIRE or
+	// IdM; production controllers must reject it (server contract).
+	BuildFlavor   string `protobuf:"bytes,15,opt,name=build_flavor,json=buildFlavor,proto3" json:"build_flavor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -763,6 +767,13 @@ func (x *Hello) GetConfigDigest() []byte {
 func (x *Hello) GetTetragonEnvCollection() string {
 	if x != nil {
 		return x.TetragonEnvCollection
+	}
+	return ""
+}
+
+func (x *Hello) GetBuildFlavor() string {
+	if x != nil {
+		return x.BuildFlavor
 	}
 	return ""
 }
@@ -1674,7 +1685,7 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\ftrust_update\x18\x0e \x01(\v2\x1d.relay.control.v1.TrustUpdateH\x00R\vtrustUpdate\x12;\n" +
 	"\tterminate\x18\x0f \x01(\v2\x1b.relay.control.v1.TerminateH\x00R\tterminate\x12N\n" +
 	"\x10telemetry_policy\x18\x10 \x01(\v2!.relay.control.v1.TelemetryPolicyH\x00R\x0ftelemetryPolicyB\x06\n" +
-	"\x04body\"\xff\x04\n" +
+	"\x04body\"\xa2\x05\n" +
 	"\x05Hello\x12\x1b\n" +
 	"\thost_uuid\x18\x01 \x01(\tR\bhostUuid\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x12,\n" +
@@ -1690,7 +1701,8 @@ const file_relay_control_v1_control_proto_rawDesc = "" +
 	"\x12trust_root_version\x18\v \x01(\x04R\x10trustRootVersion\x12\x1b\n" +
 	"\tpcr_quote\x18\f \x01(\fR\bpcrQuote\x12#\n" +
 	"\rconfig_digest\x18\r \x01(\fR\fconfigDigest\x126\n" +
-	"\x17tetragon_env_collection\x18\x0e \x01(\tR\x15tetragonEnvCollection\x1a9\n" +
+	"\x17tetragon_env_collection\x18\x0e \x01(\tR\x15tetragonEnvCollection\x12!\n" +
+	"\fbuild_flavor\x18\x0f \x01(\tR\vbuildFlavor\x1a9\n" +
 	"\vEpochsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xf6\x02\n" +

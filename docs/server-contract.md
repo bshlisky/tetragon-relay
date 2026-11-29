@@ -59,6 +59,17 @@ bundles still apply, and the agent raises `Alert{TETRAGON_ENV_COLLECTION}` once 
 connection. `"unknown"` means the host facts were missing or stale, or no Tetragon
 process was found.
 
+`build_flavor` (field 15, step 8a C6) is `"production"` or `"lab"`. The lab build is the
+`tetragon-relay-lab` RPM (relayd built with `-tags testca`); it exists only so a lab can
+enroll before the customer has chosen SPIRE or IdM, and it trusts a test enrollment path
+production never compiles in. **A production controller must reject a lab agent**:
+terminate the stream when `build_flavor` is anything but `"production"` (an absent value,
+from an agent older than step 8a, is not `"production"`), and keep `agent_build_digest` on
+an allow-list of production release digests only, which no lab binary's digest is ever
+added to. The digest allow-list is the authoritative check, since a modified binary can
+claim any flavor; the flavor field is for a clear error and the audit trail. A lab
+controller may accept `"lab"`.
+
 ### 1.4 `Heartbeat`, `control.proto:68-75`
 
 Sent every 15 s in steady state (architecture `6.3` step 5). `epochs` and `loaded_digest`
@@ -254,6 +265,9 @@ reference since `ApplyResult.Status` is part of this step's proto contract.)
 - [ ] Require and verify the agent's client certificate; check chain, denylist, inventory
       membership, state, and source-IP binding (section 3) before trusting anything on the
       stream.
+- [ ] Production controllers: reject a `Hello` whose `build_flavor` is not `"production"`,
+      and whose `agent_build_digest` is not on the production release allow-list (section
+      1.3; a lab build's digest is never on it).
 - [ ] Enforce (or confirm your TLS stack already does) no 0-RTT, no session resumption.
 - [ ] Respond to `Hello` with `HelloAck{nonce: <32 random bytes>, heartbeat_interval_seconds}`
       within whatever timeout your SLA requires (the agent has no fixed timeout coded against

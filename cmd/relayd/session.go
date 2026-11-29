@@ -55,6 +55,7 @@ func buildHelloFields(ctx context.Context, cfg *config.Config, startupResult *ag
 		AgentBuildDigest: buildDigest,
 		// F4: relay-probe's host fact ("unknown" without fresh facts).
 		TetragonEnvCollection: envCollection,
+		BuildFlavor:           buildFlavor,
 	}
 	if tv, err := tetraClient.GetVersion(ctx); err == nil {
 		fields.TetragonVersion = tv
