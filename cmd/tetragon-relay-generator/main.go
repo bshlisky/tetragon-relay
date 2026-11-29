@@ -35,6 +35,6 @@ func main() {
 		log = kmsg
 		defer func() { _ = kmsg.Close() }()
 	}
-	run(os.Args[1:], configPath, func(p string) (*config.Config, error) { return config.Load(p) }, log)
-	os.Exit(0)
+	run(os.Args[1:], configPath, config.Load, log)
+	// Exit status 0 always: a generator never fails the boot.
 }

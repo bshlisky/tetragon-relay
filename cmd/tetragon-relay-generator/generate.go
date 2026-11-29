@@ -101,10 +101,11 @@ func run(args []string, cfgPath string, load func(string) (*config.Config, error
 		werr = os.Chmod(tmpName, 0o644) //nolint:gosec // G302: a unit drop-in is world-readable like every unit file
 	}
 	if werr == nil {
-		werr = os.Rename(tmpName, filepath.Join(dir, dropInName))
+		werr = os.Rename(tmpName, filepath.Join(dir, dropInName)) //nolint:gosec // G703: tmpName is os.CreateTemp's own name in dir, which systemd passed
+
 	}
 	if werr != nil {
-		_ = os.Remove(tmpName)
+		_ = os.Remove(tmpName) //nolint:gosec // G703: as above
 		logf(log, "write %s: %v; wrote nothing", filepath.Join(dir, dropInName), werr)
 		return false
 	}
