@@ -14,7 +14,7 @@ bad() { echo "FAIL: $*" >&2; fail=1; }
 log() { printf '\n== %s ==\n' "$*"; }
 
 log "tools"
-dnf -y -q install selinux-policy-targeted selinux-policy-devel make policycoreutils policycoreutils-python-utils setools-console audit findutils diffutils >/dev/null || bad "dnf install tools"
+dnf -y -q install cpio selinux-policy-targeted selinux-policy-devel make policycoreutils policycoreutils-python-utils setools-console audit findutils diffutils >/dev/null || bad "dnf install tools"
 # D2/D3: link the module against the whole policy with neverallow checks
 # on (RHEL's default is expand-check=0, which skips them).
 sed -i 's/^#\?\s*expand-check\s*=.*/expand-check=1/' /etc/selinux/semanage.conf
@@ -25,10 +25,25 @@ prod=$(ls /rpms/tetragon-relay-0*.x86_64.rpm)
 sel=$(ls /rpms/tetragon-relay-selinux-*.noarch.rpm)
 lab=$(ls /rpms/tetragon-relay-lab-*.x86_64.rpm)
 
+log "D2: link the module with neverallow checks (expand-check=1); print every violation"
+mod=$(mktemp -d)
+(cd "${mod}" && rpm2cpio "${sel}" | cpio -idm --quiet)
+pp=$(find "${mod}" -name tetragon_relay.pp.bz2)
+semodule -n -X 200 -i "${pp}" >"${mod}/link.log" 2>&1
+rc=$?
+grep -vE '^\s+optional at ' "${mod}/link.log" | grep -E 'neverallow|^\s+\(allow|allow at|Failed' | sort | uniq -c | sed 's/^/  /' | head -100
+if [ "${rc}" = 0 ]; then
+	ok "the module links against the targeted policy with every neverallow checked"
+	semodule -n -X 200 -r tetragon_relay >/dev/null 2>&1
+else
+	bad "the module violates a neverallow (above); continuing with expand-check=0 for the evidence below"
+	sed -i 's/^expand-check=1/expand-check=0/' /etc/selinux/semanage.conf
+fi
+
 log "install production + selinux"
 out=$(dnf -y install "${prod}" "${sel}" 2>&1)
 rc=$?
-echo "${out}" | tail -30
+echo "${out}" | grep -vE '^\s+optional at ' | tail -40
 [ "${rc}" = 0 ] && ok "dnf install" || bad "dnf install rc=${rc}"
 grep -q 'tetragon.service is not installed' <<<"${out}" && ok "C4: %post warns that tetragon.service is missing" || bad "C4: no tetragon.service warning"
 
@@ -83,6 +98,7 @@ log "D3: static checks on the compiled policy"
 bash /src/scripts/selinux-check.sh || fail=1
 
 log "D2: a module that violates a neverallow fails to install (expand-check=1)"
+sed -i 's/^expand-check=0/expand-check=1/' /etc/selinux/semanage.conf
 neg=$(mktemp -d)
 cat >"${neg}/relay_neg.te" <<'TE'
 policy_module(relay_neg, 1.0)
@@ -94,7 +110,11 @@ if (cd "${neg}" && make -s -f /usr/share/selinux/devel/Makefile relay_neg.pp >/d
 		bad "a module granting relay_t execmem installed despite the neverallow"
 		semodule -n -r relay_neg || true
 	else
-		ok "neverallow rejected relay_t execmem: $(grep -m1 -i neverallow "${neg}/err" || head -1 "${neg}/err")"
+		if grep -qi neverallow "${neg}/err"; then
+			ok "neverallow rejected relay_t execmem: $(grep -m1 -i neverallow "${neg}/err")"
+		else
+			bad "the violating module failed for another reason: $(head -3 "${neg}/err")"
+		fi
 	fi
 else
 	echo "INFO: selinux-policy-devel absent in the install container; the negative test runs in the build container instead"
@@ -124,8 +144,8 @@ semanage port -l | grep -E '^relay_' && bad "relay port labels left" || ok "port
 [ ! -e /etc/tetragon-relay/relay.yaml ] && ok "unedited relay.yaml removed" || echo "INFO: relay.yaml kept: $(ls -la /etc/tetragon-relay)"
 
 log "lab RPM alone"
-dnf -y install "${lab}" >/tmp/lab2.log 2>&1 && ok "lab installs on its own" || { tail -20 /tmp/lab2.log; bad "lab install"; }
+dnf -y install "${lab}" "${sel}" >/tmp/lab2.log 2>&1 && ok "lab installs on its own (with the SELinux package)" || { tail -20 /tmp/lab2.log; bad "lab install"; }
 rpm -qi tetragon-relay-lab | grep -E '^(Name|Summary)'
-rpm -e tetragon-relay-lab && ok "lab rpm -e"
+rpm -e tetragon-relay-lab tetragon-relay-selinux && ok "lab rpm -e"
 
 exit "${fail}"
