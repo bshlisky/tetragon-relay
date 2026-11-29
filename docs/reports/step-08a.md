@@ -653,3 +653,39 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
   fail-closed and the restore checks all passed. ci run 46228291702 on `74096af` gives the
   same result. Architect decisions committed as docs/reviews/step-08a-decisions.md
   (`0f968f5`). The GEN check now tests each prefix on its own.
+- 2026-11-29 `0f968f5`, `29ca26a`: architect decisions committed; GEN's `IPAddressDeny`
+  check takes the prefixes in either order.
+- 2026-11-29 `48505f5` (J1: Upholds drop-in, RestartSec=1, ADR 0045, host V9 timings, V11):
+  packaging 46257083891: **rpm ✓, rpm-install ✓, tetragon-host ✓**. V9: Tetragon and relayd
+  active again 2408 ms after `kill -9`, the persisted policy enforcing at 3156 ms,
+  GetHealth running at 4557 ms. V11: a plain stop is undone by Upholds; `mask --runtime`
+  holds. V9.0: the package's daemon-reload starts relayd with Tetragon running.
+- 2026-11-29 `b157533`, `8263773`, `4ce10df` (J2: adoption, settle, foreign alert; S14
+  rewritten): packaging 46257980319 ✓; its ci run was cancelled in favour of the next one.
+- 2026-11-29 `4ef5e3a`, `9cb16b3` (J4: exposure fact, `TETRAGON_EXPOSED`, `%post selinux`,
+  ADR 0044 Accepted): packaging 46258500124: **rpm ✓, rpm-install ✓** (the stand-in module
+  is refused with `Re-declaration of type tetragon_t` and `%post` reports it; dnf exits 0,
+  F29), **tetragon-host ✓** (V4b: `no` as shipped, `yes ["[::]:6789"]` under a site
+  `TETRAGON_HEALTH_SERVER_ADDRESS`; V9 2825/2771/3069 ms). ci 46258500158: **ci ✗** on the
+  coverage gate (internal/hostprobe 88.2 %).
+- 2026-11-29 `328182e`, `5237b2c`, `253553a` (ADR 0046; ADR 0043 Accepted; the
+  hostprobe accessor test): ci 46259094705: **ci ✓, bench ✓, integration ✓,
+  tetragon-memory ✓, e3 ✗ only on S14**. The enforce bundle was refused by G5 (no monitor
+  history: the test's fault). The adoption itself worked on the real binary:
+  `e3-admin-kill-v1-2404418c` came back in domain `static` and was adopted. But
+  `policy_adopted` was audited every cycle, and S14's settle timing picked up a record
+  from before the kill. GEN, S3 (J4 `tetragon_exposed=no`) and everything else PASS.
+- 2026-11-29 `0ec5154`, `23b2a7a` (adoption audited once; S14 monitor → enforce → drop;
+  report section 9 answered, F21–F29): ci 46264830685: **ci ✓, bench ✓, integration ✓,
+  tetragon-memory ✓, e3 ✓: GEN, S1–S14, S4, T-S1–T-S5, T-S7, P4-RSS, P5, NO_SIGSYS
+  PASS.** S14 after `kill -9`: Tetragon active at 2660 ms, canary killed again at 2848 ms,
+  relayd started by Upholds at 4639 ms, settled at 5625 ms, `e3-s14-canary-v1-ee1f6ec6`
+  adopted at 5626 ms. One copy (`static`), no drift, no foreign record. A later bundle
+  unloaded it and removed its file (S14.3). S14.2 FINDING (recorded, ADR 0046): canary
+  not killed while Tetragon was down. Packaging 46264830680: **rpm ✓, rpm-install ✓,
+  tetragon-host ✓.**
+- 2026-11-29 (this commit): ADR 0045 Accepted with the e3 timings; ADR 0046's table
+  complete. **Definition of done for 8a met:** ci, bench, integration, e3 (S1–S14),
+  tetragon-memory and packaging green on `23b2a7a`; ADRs 0043, 0044, 0045 (J1) and 0046
+  (J3) Accepted. Next: 8b on the lab VM (docs/lab.md).
+
