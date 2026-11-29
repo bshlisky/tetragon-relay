@@ -161,6 +161,14 @@ func validateCollector(cl rawCollector, c *Config) error {
 			}
 			seen[t] = true
 		}
+		// step-07b closing review H2: a local file must not be able to do
+		// what the signed telemetry policy can't (verify.
+		// CheckTelemetryGuardrails): every security event type stays.
+		for _, t := range limits.TelemetryProtectedEventTypes {
+			if !seen[t] {
+				return fmt.Errorf("%w: %s is missing", ErrMissingSecurityEventType, t)
+			}
+		}
 		eventTypes = cl.EventTypes
 	}
 	c.EventTypes = append([]string(nil), eventTypes...)

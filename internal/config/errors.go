@@ -61,6 +61,7 @@ var (
 	ErrInvalidBatchMaxAge           = errors.New("config: collector.batch_max_age must be positive")
 	ErrInvalidMaxEventRate          = errors.New("config: collector.max_event_rate must be in 1..limits.MaxCollectorEventRate (5000)")
 	ErrInvalidEventType             = errors.New("config: collector.event_types entries must be distinct names from process_exec, process_exit, process_kprobe, process_tracepoint, process_uprobe, process_lsm")
+	ErrMissingSecurityEventType     = errors.New("config: collector.event_types must include every security event type: process_kprobe, process_lsm, process_tracepoint, process_uprobe")
 	ErrKeepEnvUnsupported           = errors.New("config: redaction.keep_env: true is not supported; the process environment is always dropped from telemetry (ADR 0039)")
 	ErrMissingIdentityTrustDomain   = errors.New("config: identity.trust_domain is required")
 	ErrMissingEnrollmentTrustBundle = errors.New("config: identity.trust_bundle is required")

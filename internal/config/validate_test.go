@@ -275,6 +275,10 @@ func TestValidateAndBuild_EveryRule(t *testing.T) {
 		{"unknown event type", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_bogus\"]\n  endpoints:"), ErrInvalidEventType},
 		{"duplicate event type", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_exec\", \"process_exec\"]\n  endpoints:"), ErrInvalidEventType},
 		{"empty event types", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: []\n  endpoints:"), ErrInvalidEventType},
+		{"event types without process_kprobe", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_exec\", \"process_lsm\", \"process_tracepoint\", \"process_uprobe\"]\n  endpoints:"), ErrMissingSecurityEventType},
+		{"event types without process_lsm", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_kprobe\", \"process_tracepoint\", \"process_uprobe\"]\n  endpoints:"), ErrMissingSecurityEventType},
+		{"event types without process_tracepoint", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_kprobe\", \"process_lsm\", \"process_uprobe\"]\n  endpoints:"), ErrMissingSecurityEventType},
+		{"event types without process_uprobe", mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_kprobe\", \"process_lsm\", \"process_tracepoint\"]\n  endpoints:"), ErrMissingSecurityEventType},
 		{"invalid redaction pattern", mutateYAML("tetragon:\n  socket:", "redaction:\n  argv_patterns: [\"(unterminated\"]\ntetragon:\n  socket:"), ErrInvalidRedactionPattern},
 	}
 	for _, tc := range tests {
@@ -354,11 +358,11 @@ redaction:
 }
 
 func TestParse_EventTypesSubset(t *testing.T) {
-	cfg, err := parse([]byte(mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_kprobe\", \"process_exec\"]\n  endpoints:")))
+	cfg, err := parse([]byte(mutateYAML("collector:\n  endpoints:", "collector:\n  event_types: [\"process_kprobe\", \"process_exec\", \"process_lsm\", \"process_tracepoint\", \"process_uprobe\"]\n  endpoints:")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.EventTypes) != 2 || cfg.EventTypes[0] != "process_kprobe" {
+	if len(cfg.EventTypes) != 5 || cfg.EventTypes[0] != "process_kprobe" {
 		t.Fatalf("EventTypes = %v", cfg.EventTypes)
 	}
 }
