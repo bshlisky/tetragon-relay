@@ -212,6 +212,10 @@ The ci workflow on the final code commit (with S14) is in the progress log.
 | C6 | `cmd/relayd/flavor*.go`, `Hello.build_flavor`, spec `--with lab` | `TestHelloFields_BuildFlavor`; packaging/rpm LAB; rpm-install lab conflict |
 | D1–D3 | `packaging/selinux/*`, `scripts/selinux-check.sh` | rpm-install: link with expand-check=1, negative module, fcontexts, ports, sesearch |
 | E1, E2 | docs/install.md, docs/lab.md | review |
+| J1 | `packaging/tetragon/tetragon.service.d/55-tetragon-relay-upholds.conf`; spec; ADR 0045 | `TestTetragonServiceUpholdsDropIn`; host V9 (timings), V11; rpm-install `rpm -e`; e3 S14.2 |
+| J2 | `internal/apply/adopt.go` `classify`, `adoptable`, `persistedFileIs`, `WaitSettled`; `engine.go` `managedCopy` removals; `digest.go`; `internal/agent/reconcile.go` settle, `foreignAlert` | `TestReconcile_AdoptsDirectoryLoadedCopy_ThenRemovable`, `TestReconcile_ContentMismatch_Foreign` (edited, missing, symlink), `TestReconcile_ForeignRelayNameNeverUnloaded`, `TestClassify_NotInLKGAndDuplicates`, `TestDigest_AdoptedCopySameDuplicateDiffers`, `TestWaitSettled` (3), `TestReconcile_SettlesFirstAndAfterRestart`, `TestReconcile_ForeignRelayNameAlertsEachCycle`; e3 S14 |
+| J3 | ADR 0046; server contract 1.4 | (records the measurements of J1) |
+| J4 | `cmd/relay-probe/tetragonexposed*.go`; `HostFacts.TetragonExposed`; `Alert_TETRAGON_EXPOSED`; `agent.ExposedConnected`; spec `%post selinux` | `TestEffectiveOption_Precedence`, `TestDecideExposure` (8), `TestParseProcNetTCP`, `TestExposedConnected`; host V4b; e3 S3; rpm-install "J4" |
 
 ## 5. Invariants and threats addressed
 
@@ -228,8 +232,9 @@ The ci workflow on the final code commit (with S14) is in the progress log.
   policy (signature checked at every start).
 - **Supply chain (8.12):** reproducible payload, no test symbol in production relayd,
   the lab build unmistakable (name, summary, Conflicts, `build_flavor`, digest).
-- **T-14/T-15 (enforcement during agent or Tetragon failure):** kept sensors keep
-  killing while Tetragon is down (V8.1, S14.1).
+- **T-14/T-15 (enforcement during agent or Tetragon failure):** *corrected in session 2.*
+  Kept sensors do **not** keep a `matchBinaries` kill policy enforcing while Tetragon is
+  down (F7). ADR 0046 accepts the gap and measures it; ADR 0045 bounds it.
 
 ## 6. Deviations from this prompt or the architecture
 
@@ -347,6 +352,74 @@ pinned by commit (`9000827…`, from the GitHub API).
    I recommend (a), together with Q1 (b). This changes the reconcile design, so it is not
    implemented. S14 asserts it and fails until it's decided. It now runs just before S4,
    because when it ran right after S7 the leftover copy broke T-S1, T-S4 and T-S7.
+
+### 9.1 Session 2: the architect's decisions (docs/reviews/step-08a-decisions.md), as implemented
+
+- **Q1 → J1 (ADR 0045).** A second drop-in,
+  `tetragon.service.d/55-tetragon-relay-upholds.conf`: `Upholds=tetragon-relay.service`,
+  `RestartSec=1`. relayd keeps `BindsTo=`. Measured on the real tarball unit (host V9, run
+  46257083891): BindsTo stops relayd 14 ms after `kill -9`; Tetragon and relayd are both
+  active again at 2408 ms; a persisted kill policy enforces again at 3156 ms; GetHealth
+  reports `running` at 4557 ms. e3 S14 times the real relayd (section 3). Two consequences
+  the ADR and install.md document: a plain `systemctl stop tetragon-relay` is undone at
+  once (V11.1; `mask --runtime` keeps it stopped, V11), and installing the package on a
+  host with Tetragon running starts relayd at the package's daemon-reload (V9.0), against
+  the unedited example config, which it refuses.
+- **Q5 → J2.** What v1.8.0 allows (the decision asked; not guessed, source at tag v1.8.0):
+  - `ListTracingPolicies` reports **neither content nor source path**. `TracingPolicyStatus`
+    has id, name, namespace, info (never set), sensors, state, mode, stats, domain and
+    hook statuses (`pkg/sensors/handler.go` `listPolicies`). So neither of the decision's
+    two content methods is available as written.
+  - A directory-loaded policy is in domain **`static`**: `loadTpFromDir` →
+    `tracingpolicy.FromFile` → `GenericTracingPolicy.TpDomain()` returns
+    `StaticDomain = "static"`. A gRPC add without a domain gets `grpc`. Only `sensors` is
+    reserved, so a gRPC client *could* ask for `static` (root or the tetragon-relay group:
+    the socket is 0660).
+  - **Implemented, the strictest the API allows:** adopt only when (1) the name matches the
+    pattern and is an LKG entry's loaded name; (2) the copy is in domain `static` (stands in
+    for "source path inside tp.d/relay"), **and** `tp.d/relay/<name>.json` is a regular file,
+    not a link, whose bytes equal exactly what relayd writes for that LKG entry
+    (re-derived from the LKG content, not from a stored digest); (3) no other copy of that
+    name is loaded in any domain. Anything else with a relay-pattern name is
+    `foreign_policy_with_relay_name` (reason in the detail), never unloaded, and alerted
+    on every cycle, rate-limited. A copy can't be told apart from one a socket client added
+    with domain `static` and the same name: that client is root or relayd itself.
+  - Removal is by the copy's own domain: v1.8.0 deletes by (name, namespace, domain), and
+    `DeleteTracingPolicy` with domain `static` reaches a directory-loaded copy
+    (`pkg/server/server.go:327`, `pkg/sensors/handler.go:172`). On the real binary: e3
+    S14.3.
+  - Startup settle: `WaitSettled`, GetHealth RUNNING then two equal reads 1 s apart,
+    bounded at 15 s, before the first reconcile and the first after a restart. v1.8.0 serves
+    gRPC while loading its directory and sets ready only afterwards (`cmd/tetragon/main.go`),
+    and V9 shows enforcement back 1.4 s before GetHealth is.
+  - The loaded digest now also covers relay-pattern names in domain `static` (the domain is
+    not in the tuple). An adopted copy leaves it unchanged; a duplicate or foreign copy
+    changes it.
+- **Q4 → J3 (ADR 0046).** The gap is accepted and recorded, amending 9.1, T-14 and T-15.
+  The flag stays shipped. The 8b argument-only test stays in docs/lab.md. The server
+  contract says a heartbeat gap is possible enforcement loss.
+- **Q2 → J4 (ADR 0044 Accepted).** relay-probe's `tetragon_exposed`,
+  `tetragon_tcp_listeners`, `tetragon_exposed_detail` (host facts schema 3); Alert kind
+  `TETRAGON_EXPOSED` = 13, once per connection; `%post selinux` fails loudly when the
+  module is refused, proven in rpm-install with a stand-in module declaring `tetragon_t`.
+- **Q3 → J5.** Deferred to 8b as decided (relay-probe stays `unconfined_service_t`).
+
+### 9.2 New open questions (session 2)
+
+1. **v1.8.0 has `--persist-grpc-policies`** (default false; `pkg/option/flags.go:654`,
+   `cmd/tetragon/main.go` `openGRPCPolicyStore`/`restoreGRPCPolicies`). Tetragon then
+   persists gRPC-added policies itself and restores them at start **with their domain**,
+   so relayd's copies would come back as `relay-managed`, with no adoption and no
+   directory. I found it while answering J2 and did not use it: J2 chose adoption, and
+   moving persistence into Tetragon's store (`--persist-grpc-policies-dir`, its own
+   integrity and file format) is a design change. Should 8b or later evaluate it in place
+   of `tp.d/relay/`?
+2. A static copy of an **older** LKG policy (Tetragon restarted in the middle of a
+   `PersistDir` update, which leaves a superset, ADR 0019) is `not_in_lkg`: foreign,
+   alerted every cycle, never unloaded. It goes away at the next Tetragon restart, because
+   its file is gone by then. Is the operator action (delete it by hand, or restart
+   Tetragon) acceptable, or should relayd remove a static copy whose name matches its
+   pattern and whose file it has already deleted?
 
 ## 10. Self-review: the 5 places a reviewer is most likely to find a bug
 
@@ -504,6 +577,15 @@ stream (all **likely** above), and the `tetragon_t` transition. Also confining r
 | F18 | Rocky Linux 9.9 container: rpm-build 4.16.1.3, systemd-rpm-macros 252, selinux-policy-devel 38.1.86; `%{?systemd_requires}` needs `pkgconfig(systemd)` at build | build log | image `rockylinux@sha256:03303863…86e4` |
 | F19 | go1.27.4 linux-amd64 tarball sha256 `7226736c…4840` | `https://go.dev/dl/?mode=json&include=all`, then `sha256sum -c` in the container | matches |
 | F20 | `actions/download-artifact` v8.0.2 is commit `9000827c…8333` | `gh api repos/actions/download-artifact/git/ref/tags/v8.0.2` | pinned |
+| F21 | `Upholds=` on tetragon.service starts a `BindsTo=` unit again after Tetragon's automatic restart; it also restarts it after a plain `systemctl stop`; `mask --runtime` keeps it stopped; a daemon-reload with Tetragon active starts it | host V9, V9.0, V11 (run 46257083891, Ubuntu 24.04 systemd) | confirmed (ADR 0045) |
+| F22 | Timings after `kill -9` with `RestartSec=1`: Tetragon active 2408 ms, persisted policy enforcing 3156 ms, GetHealth running 4557 ms | host V9 (run 46257083891) | ADR 0046 |
+| F23 | A directory-loaded policy's domain is `static`; gRPC without a domain is `grpc`; only `sensors` is reserved | v1.8.0 source (`a5a6678`): `pkg/tracingpolicy/tracingpolicy.go:10`, `generictracingpolicy.go:41`, `pkg/server/server.go` `GRPCTracingPolicy.TpDomain`, `pkg/sensors/collection.go` `newCollectionKey` | J2 adoption keys on it |
+| F24 | `ListTracingPolicies` returns no policy content and no source path | v1.8.0 `api/v1/tetragon/sensors.proto` `TracingPolicyStatus`; `pkg/sensors/handler.go` `listPolicies` | J2 condition 2 uses the persisted file and the `static` domain |
+| F25 | `DeleteTracingPolicy` deletes by (name, namespace, domain); domain `static` reaches a directory-loaded copy | v1.8.0 `pkg/server/server.go:327`, `pkg/sensors/handler.go:172`; e3 S14.3 on the real binary | see section 3 |
+| F26 | GetHealth reports RUNNING only after the policy directory is loaded; gRPC is served earlier | v1.8.0 `cmd/tetragon/main.go` (`loadTpFromDir`, then `health.SetReady`); host V9: enforcing 1.4 s before `running` | the settle waits for both |
+| F27 | v1.8.0 has `--persist-grpc-policies` (default false), restoring gRPC policies with their domain | `pkg/option/flags.go:654`, `cmd/tetragon/main.go` `restoreGRPCPolicies` | not used; section 9.2 Q1 |
+| F29 | `semodule` refuses a module that re-declares a type the policy has (`Re-declaration of type tetragon_t`), and `dnf install` still exits 0 when `%post` exits 1 | rpm-install J4 (run 46258500124) | the error is in dnf's output and `semodule -l` lacks the module; install.md says what to do |
+| F28 | v1.8.0 defaults: `server-address` `localhost:54321`, `health-server-address` `:6789`, `metrics-server` empty | `pkg/option/flags.go:562-565, 648` | relay-probe's exposure check (J4) |
 
 ## Progress log
 

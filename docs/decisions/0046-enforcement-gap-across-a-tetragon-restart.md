@@ -66,15 +66,15 @@ can't match. A selector on arguments alone may keep working. 8b tests that.
 Milliseconds after `kill -9` of Tetragon v1.8.0, with `RestartSec=1` and `Upholds=`
 (ADR 0045):
 
-| Step | Host V9 (run 46257083891) | e3 S14 |
-| --- | --- | --- |
-| Tetragon active again (systemd; its `ExecStartPost` has set the socket's permissions) | 2408 | _pending_ |
-| a persisted kill policy enforces again (canary killed) | **3156** | _pending_ |
-| Tetragon's GetHealth `running` | 4557 | n/a |
-| relayd started again by `Upholds=` | 2408 | _pending_ |
-| relayd settled (ready, loaded set stable) and adopted its copy | n/a | _pending_ |
+| Step | Host V9, run 46257083891 | Host V9, run 46258500124 | e3 S14 |
+| --- | --- | --- | --- |
+| Tetragon active again (systemd; its `ExecStartPost` has set the socket's permissions) | 2408 | 2825 | _pending_ |
+| a persisted kill policy enforces again (canary killed) | **3156** | **2771** | _pending_ |
+| Tetragon's GetHealth `running` | 4557 | 3069 | n/a |
+| relayd started again by `Upholds=` | 2408 | 2825 | _pending_ |
+| relayd settled (ready, loaded set stable) and adopted its copy | n/a | n/a | _pending_ |
 
-So enforcement is absent for about 3 s after a crash on this runner, ended by Tetragon's
+So enforcement is absent for about 3 s (2.8 to 3.2 s) after a crash on this runner, ended by Tetragon's
 own reload of the persisted directory, before Tetragon reports ready and before relayd
 has reconciled. With the tarball's `RestartSec=5` the gap would have been about 4 s
 longer.

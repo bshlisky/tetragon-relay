@@ -51,14 +51,18 @@ real `[Unit]` section with `ExecStart` replaced by `sleep infinity`), and e3 S14
 relayd, with this drop-in on e3's Tetragon unit). Milliseconds after `kill -9` of
 Tetragon:
 
-| Step | Host V9 | e3 S14 |
-| --- | --- | --- |
-| Tetragon active again (systemd) | _pending_ | _pending_ |
-| socket root:tetragon-relay 0660 | _pending_ | n/a |
-| GetHealth `running` | _pending_ | n/a |
-| relayd started again by `Upholds=` | _pending_ | _pending_ |
-| a persisted kill policy enforces again (canary killed) | _pending_ | _pending_ |
-| relayd's first reconcile after the restart | n/a | _pending_ |
+| Step | Host V9, run 46257083891 | Host V9, run 46258500124 | e3 S14 |
+| --- | --- | --- | --- |
+| Tetragon active again (systemd) | 2408 | 2825 | _pending_ |
+| new socket root:tetragon-relay 0660 | (measured the old socket) | 2825 | n/a |
+| GetHealth `running` | 4557 | 3069 | n/a |
+| relayd started again by `Upholds=` | 2408 | 2825 | _pending_ |
+| a persisted kill policy enforces again (canary killed) | 3156 | 2771 | _pending_ |
+| relayd settled and adopted its copy | n/a | n/a | _pending_ |
+
+`BindsTo=` stopped relayd 14 ms and 69 ms after the kill. relayd never became active before
+Tetragon did. The socket's permissions are in place by the time the unit is active
+(`ExecStartPost` runs before that), so relayd's first dial finds a usable socket.
 
 ## Consequences
 
