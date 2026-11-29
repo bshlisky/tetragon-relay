@@ -40,7 +40,15 @@ check "no sys_admin, sys_ptrace, sys_module, net_admin, dac_override, dac_read_s
 check "no bpf/perfmon capability2" "" -c capability2 -p bpf,perfmon
 check "no execute_no_trans" "" -c file -p execute_no_trans
 check "execute only relay_exec_t" "relay_exec_t" -c file -p execute
-check "unix stream connectto only Tetragon, init and the journal" "tetragon_t|init_t|syslogd_t|relay_t" -c unix_stream_socket -p connectto
+# systemd_socket_proxyd_t: allowed only if every init_daemon_domain()
+# daemon gets it too (then it comes from that interface, which relay_t
+# needs to be started by systemd at all). chronyd_t is the reference.
+proxyd=""
+if sesearch -A -s chronyd_t -t systemd_socket_proxyd_t -c unix_stream_socket -p connectto "${POLICY}" 2>/dev/null | grep -q '^allow chronyd_t '; then
+	proxyd="|systemd_socket_proxyd_t"
+	echo "  note: chronyd_t has the same connectto systemd_socket_proxyd_t rule: it comes with init_daemon_domain()"
+fi
+check "unix stream connectto only Tetragon, init and the journal" "tetragon_t|init_t|syslogd_t|relay_t${proxyd}" -c unix_stream_socket -p connectto
 check "file writes only in relay_var_lib_t, relay_spool_t, relay_policy_t (and its own /proc)" "relay_var_lib_t|relay_spool_t|relay_policy_t|relay_t" -c file -p write,append,create,unlink,rename,setattr
 check "name_connect only to the relay ports" "relay_ctrl_port_t|relay_otlp_port_t|relay_spire_port_t" -c tcp_socket -p name_connect
 
