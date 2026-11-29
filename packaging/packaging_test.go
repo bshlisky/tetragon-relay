@@ -152,6 +152,7 @@ func TestTetragonServiceDropIn(t *testing.T) {
 		"Environment=TETRAGON_CONFIG_DIR=/usr/lib/tetragon-relay/tetragon.conf.d",
 		"MemoryHigh=2G",
 		"OOMScoreAdjust=-900",
+		"ExecStartPre=/usr/bin/rm -f /var/run/tetragon/tetragon.sock",
 		"ExecStartPost=/usr/libexec/tetragon-relay/tetragon-socket-perms",
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {

@@ -192,6 +192,9 @@ jobs:
           ExecStart=${TETRAGON_BIN} --server-address unix:///var/run/tetragon/tetragon.sock --tracing-policy-dir /etc/tetragon/tetragon.tp.d --bpf-lib ${TETRAGON_BPF_LIB} ${TETRAGON_ENV_FLAG} --metrics-server 127.0.0.1:2112 --keep-sensors-on-exit --release-pinned-bpf=false ${TETRAGON_EXTRA_FLAGS}
           Restart=on-failure
           RestartSec=5
+          # As the shipped drop-in: a SIGKILLed Tetragon leaves its socket
+          # file behind; remove it so S14 waits for the new one.
+          ExecStartPre=/usr/bin/rm -f /var/run/tetragon/tetragon.sock
           EOF
           sudo systemctl daemon-reload
           sudo systemctl start tetragon.service

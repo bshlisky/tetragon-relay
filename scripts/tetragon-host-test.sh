@@ -20,7 +20,9 @@ set -uo pipefail
 TARDIR=$1
 RPM=$(realpath "$2")
 SOCK=/var/run/tetragon/tetragon.sock
-TETRA="/usr/local/bin/tetra --server-address unix://${SOCK}"
+# The socket is root:tetragon-relay 0660 and the runner user is in neither:
+# every tetra call runs as root.
+TETRA="sudo /usr/local/bin/tetra --server-address unix://${SOCK}"
 CANARY=/usr/local/bin/relay-canary
 fail=0
 ok() { echo "PASS: $*"; }
@@ -104,7 +106,7 @@ adj=$(sudo cat "/proc/${pid}/oom_score_adj")
 log "V7: the baseline self-protection policy"
 wait_policy tetragon-relay-self-protection && ok "loaded from /etc/tetragon/tetragon.tp.d" || { ${TETRA} tracingpolicy list; sudo journalctl -u tetragon.service --since "${since}" --no-pager | grep -iE 'policy|error' | tail -20; bad "baseline policy not loaded"; }
 ${TETRA} tracingpolicy list
-sudo timeout 25 ${TETRA} getevents -o json >/tmp/events.json 2>/dev/null &
+sudo timeout 25 /usr/local/bin/tetra --server-address unix://${SOCK} getevents -o json >/tmp/events.json 2>/dev/null &
 gpid=$!
 sleep 4
 sudo kill -CONT "${pid}"                               # a signal to tetragon
@@ -146,11 +148,31 @@ POLICY
 # The canary must exec two external commands: the hook reports the exec's
 # caller, and bash tail-calls a single trailing command (ADR 0020).
 canary() { local rc=0; timeout 10 "${CANARY}" -c '/usr/bin/true; /usr/bin/true' || rc=$?; echo "${rc}"; }
-sudo ${TETRA} tracingpolicy add /tmp/relay-canary-kill.yaml
+pins() { echo "pins: $(sudo find /sys/fs/bpf/tetragon* -name 'link*' 2>/dev/null | wc -l) links, $(sudo find /sys/fs/bpf/tetragon* -type f 2>/dev/null | wc -l) files; $(sudo ls /sys/fs/bpf/ | tr '\n' ' ')"; }
+
+log "V8.0: graceful stop (SIGTERM) with keep-sensors-on-exit"
+${TETRA} tracingpolicy add /tmp/relay-canary-kill.yaml
 sleep 3
 rc=$(canary)
 [ "${rc}" = 137 ] && ok "canary killed while Tetragon runs (137)" || bad "canary rc=${rc} while Tetragon runs"
-sudo ls /sys/fs/bpf/ | head
+pins
+sudo systemctl stop tetragon.service
+pins
+rc=$(canary)
+info "V8.0: after systemctl stop (SIGTERM): canary rc=${rc} (137 = sensors kept and enforcing)"
+sudo journalctl -u tetragon.service -n 15 --no-pager | grep -iE 'unload|sensor|keep|pin' | tail -6
+sudo systemctl start tetragon.service
+wait_active
+sleep 3
+pins
+${TETRA} tracingpolicy list
+${TETRA} tracingpolicy add /tmp/relay-canary-kill.yaml 2>&1 | tail -1
+sleep 3
+
+log "V8.1: kill -9"
+rc=$(canary)
+[ "${rc}" = 137 ] && ok "canary killed before the kill -9 (137)" || bad "canary rc=${rc} before the kill -9"
+pins
 pid=$(systemctl show tetragon.service -p MainPID --value)
 sudo kill -9 "${pid}"
 sleep 1
@@ -159,8 +181,8 @@ rc=$(canary)
 alive=$(pgrep -x tetragon || echo none)
 echo "canary rc=${rc} with tetragon pid: ${alive}"
 [ "${alive}" = none ] || info "Tetragon restarted before the canary ran (RestartSec=5)"
+pins
 [ "${rc}" = 137 ] && ok "V8.1: canary still killed after kill -9 (Tetragon down)" || bad "V8.1: canary rc=${rc} after kill -9"
-sudo ls /sys/fs/bpf/ | head
 wait_active && ok "Tetragon restarted by its unit (Restart=on-failure)" || bad "Tetragon did not restart"
 sleep 5
 st=$(sudo stat -c '%U %G %a' "${SOCK}")
@@ -179,6 +201,19 @@ n=$(${TETRA} tracingpolicy list 2>/dev/null | grep -c relay-canary-kill)
 [ "${n}" = 1 ] && ok "loaded once" || bad "loaded ${n} times"
 rc=$(canary)
 [ "${rc}" = 137 ] && ok "persisted policy enforces after restart" || bad "canary rc=${rc} after restart with the persisted policy"
+
+log "V8.3: kill -9 with the persisted (tp.d/relay) policy"
+pins
+sudo kill -9 "$(systemctl show tetragon.service -p MainPID --value)"
+sleep 1
+rc=$(canary)
+pins
+info "V8.3: canary 1 s after kill -9, policy loaded from tetragon.tp.d/relay: rc=${rc}; tetragon: $(pgrep -x tetragon || echo none)"
+[ "${rc}" = 137 ] && ok "V8.3: persisted policy kept enforcing after kill -9" || bad "V8.3: canary rc=${rc} after kill -9 (persisted policy)"
+wait_active
+sleep 5
+st=$(sudo stat -c '%U %G %a' "${SOCK}")
+[ "${st}" = "root tetragon-relay 660" ] && ok "socket permissions re-applied after a kill -9 restart" || bad "socket after the kill -9 restart: ${st}"
 sudo rm -f /etc/tetragon/tetragon.tp.d/relay/relay-canary-kill.yaml
 
 log "V9: a BindsTo=tetragon.service unit when Tetragon is killed and auto-restarted"
@@ -211,8 +246,13 @@ log "V10: auditd rules"
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq auditd >/dev/null
 sudo systemctl start auditd || true
 auditctl -v 2>/dev/null || sudo auditctl -v
+# auditd's own start may already have loaded rules.d: start from empty.
+sudo auditctl -D >/dev/null
 if sudo auditctl -R /etc/audit/rules.d/tetragon-relay.rules; then ok "auditctl -R loads every rule"; else bad "auditctl -R failed"; fi
-sudo auditctl -l | grep tetragon-relay
+sudo auditctl -l | grep -E 'tetragon|bpf'
+# Tetragon's own bpf() calls: restart it.
+sudo systemctl restart tetragon.service
+wait_active
 sudo python3 -c 'import ctypes; ctypes.CDLL(None).syscall(321, 0, 0, 0)' || true
 sudo bash -c 'echo x >>/etc/tetragon-relay/audit-probe; rm -f /etc/tetragon-relay/audit-probe'
 sleep 2
